@@ -97,6 +97,15 @@ AppErr_t Bsp_RtcSetDateTime(const BspDateTime_t *dt);
 uint32_t Bsp_RtcGetUnixTime(void);
 
 /**
+ * @brief  将本地（UTC+8）Unix 秒级时间戳转换为日历并写入硬件 RTC 与 DR0 魔数
+ * @param[in] local_unix 本地 Unix 时间戳（有效范围对应 2000-01-01 至 2099-12-31）
+ * @return AppErr_t      APP_OK 成功；APP_ERR_PARAM 时间戳越界；APP_ERR_PERM 中断上下文调用；APP_ERR_IO 写入失败
+ * @note   供 SNTP 校时回调在任务上下文中更新硬件 RTC；写入成功后自动置位 RTC_BKP_DR0 魔数
+ * @warning 禁止在中断上下文调用
+ */
+AppErr_t Bsp_RtcSetUnixTime(uint32_t local_unix);
+
+/**
  * @brief  读取 RTC 备份寄存器（RTC_BKP_DR0..DR19）
  * @param[in] dr_idx 备份寄存器索引宏（如 RTC_BKP_DR0）
  * @return uint32_t 32 位寄存器值

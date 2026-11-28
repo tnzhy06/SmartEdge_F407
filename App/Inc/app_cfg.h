@@ -21,6 +21,15 @@
 #define APP_CFG_FLAG_DHCP      (1U << 0) /**< bit0: 0=静态 IP, 1=DHCP */
 #define APP_CFG_FLAG_TOUCH_CAL (1U << 1) /**< bit1: 1=已完成有效 4 点触摸校准 */
 
+/** @brief 构造网络字节序 IPv4 地址（小端 MCU 内存布局：a.b.c.d -> a | b<<8 | c<<16 | d<<24） */
+#define APP_CFG_IPV4(a, b, c, d)                                                                   \
+  (((uint32_t)(a)) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+
+/** @brief 默认静态 IPv4 参数（适配实际 192.168.31.x 局域网网段） */
+#define APP_CFG_DEFAULT_STATIC_IP   APP_CFG_IPV4(192U, 168U, 31U, 100U)
+#define APP_CFG_DEFAULT_STATIC_MASK APP_CFG_IPV4(255U, 255U, 255U, 0U)
+#define APP_CFG_DEFAULT_STATIC_GW   APP_CFG_IPV4(192U, 168U, 31U, 1U)
+
 /** @brief 配置变更防抖等待时长（单位：ms，合并连续参数微调减少 Flash 擦写次数） */
 #define APP_CFG_SAVE_DEBOUNCE_MS 2000U
 
@@ -37,9 +46,9 @@ typedef struct __attribute__((aligned(4)))
   uint16_t manual_rpm_def; /**< [12..13] 手动默认目标转速（800..3000 RPM，默认 1500） */
   uint8_t backlight_pct;   /**< [14]     背光亮度（10..100 %，默认 80） */
   uint8_t rs485_slave_id;  /**< [15]     KTH2-R Modbus 从站地址（默认 0x01） */
-  uint32_t static_ip;      /**< [16..19] 静态 IPv4（网络字节序，默认 192.168.1.100） */
+  uint32_t static_ip;      /**< [16..19] 静态 IPv4（网络字节序，默认 192.168.31.100） */
   uint32_t static_mask;    /**< [20..23] 子网掩码（默认 255.255.255.0） */
-  uint32_t static_gw;      /**< [24..27] 默认网关（默认 192.168.1.1） */
+  uint32_t static_gw;      /**< [24..27] 默认网关（默认 192.168.31.1） */
   uint32_t ntp_ip;         /**< [28..31] 可选局域网 NTP IP（0 表示默认公网池） */
   float touch_cal[6];      /**< [32..55] XPT2046 4 点仿射校准系数 A..F */
   uint8_t reserved[68];    /**< [56..123] 预留扩展字节（填 0） */
@@ -93,6 +102,27 @@ void AppCfg_SyncRuntimeParams(int16_t start_x10, int16_t stop_x10,
  * @param[in] cal 6 元素仿射校准系数（非空）
  */
 void AppCfg_UpdateTouchCal(const float cal[6]);
+
+/**
+ * @brief  设置网络寻址模式（静态 IP / DHCP）并触发 2 s 防抖保存
+ * @param[in] use_dhcp 0=静态 IP，非 0=DHCP
+ */
+void AppCfg_SetNetMode(uint8_t use_dhcp);
+
+/**
+ * @brief  设置静态 IPv4 地址、子网掩码与默认网关并触发 2 s 防抖保存
+ * @param[in] ip   静态 IPv4（网络字节序，不可为 0 或 0xFFFFFFFF）
+ * @param[in] mask 子网掩码（网络字节序，不可为 0）
+ * @param[in] gw   默认网关（网络字节序）
+ * @return AppErr_t APP_OK 成功；APP_ERR_PARAM 地址参数非法
+ */
+AppErr_t AppCfg_SetStaticNet(uint32_t ip, uint32_t mask, uint32_t gw);
+
+/**
+ * @brief  设置可选局域网 SNTP 服务器 IPv4（0 表示自动走公网域名池）并触发 2 s 防抖保存
+ * @param[in] ntp_ip NTP 服务器 IPv4（网络字节序；0=自动域名池）
+ */
+void AppCfg_SetNtpIp(uint32_t ntp_ip);
 
 /**
  * @brief  标记配置已脏并重置 2 s 防抖计时器

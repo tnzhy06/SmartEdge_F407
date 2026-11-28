@@ -177,6 +177,14 @@ void AppData_UpdateSystemTick(uint32_t uptime_sec, uint32_t rtc_unix_ts);
 void AppData_UpdateRtcTime(uint32_t rtc_unix_ts);
 
 /**
+ * @brief  更新以太网链路状态、当前生效 IPv4 地址与 SNTP 校时标志（由 NetTask 调用）
+ * @param[in] link_up     以太网物理链路连通标志（1=Link Up，0=Link Down）
+ * @param[in] ipv4        当前生效 IPv4 地址（网络字节序，无 IP 时为 0）
+ * @param[in] sntp_synced SNTP 校时完成标志（1=已成功校时，0=未校时）
+ */
+void AppData_UpdateNet(uint8_t link_up, uint32_t ipv4, uint8_t sntp_synced);
+
+/**
  * @brief  向 CCMRAM 历史趋势环形数组追加一个采样点（由 defaultTask 每 10 s 调用）
  * @param[in] temp_x10 当前温度（0.1 °C）
  * @param[in] humi_x10 当前湿度（0.1 %RH）
@@ -226,5 +234,31 @@ AppErr_t AppCtrl_SetThresholds(int16_t start_x10, int16_t stop_x10);
  * @return AppErr_t APP_OK 成功；APP_ERR_PARAM 越界
  */
 AppErr_t AppCtrl_SetBacklight(uint8_t pct);
+
+/** @brief 原子批量控制参数请求结构体（单次短持 sysMutex 完成联合校验与全量提交） */
+typedef struct
+{
+  uint8_t set_mode;       /**< 1=更新控制模式 */
+  uint8_t set_run;        /**< 1=更新手动启停 */
+  uint8_t set_rpm;        /**< 1=更新手动目标转速 */
+  uint8_t set_t_start;    /**< 1=更新自动启动温度阈值 */
+  uint8_t set_t_stop;     /**< 1=更新自动停止温度阈值 */
+  uint8_t set_backlight;  /**< 1=更新屏幕背光占空比 */
+  uint8_t from_modbus;    /**< 1=来自 Modbus TCP 上位机（自动模式下拒绝 set_run 并返回 APP_ERR_PERM） */
+  uint8_t mode;           /**< 目标控制模式（CTRL_MODE_AUTO / CTRL_MODE_MANUAL） */
+  uint8_t manual_run;     /**< 手动启停请求（0=停，1=启） */
+  uint16_t manual_rpm;    /**< 手动目标转速（800..3000 RPM） */
+  int16_t temp_start_x10; /**< 自动启动温度阈值（0.1 °C） */
+  int16_t temp_stop_x10;  /**< 自动停止温度阈值（0.1 °C） */
+  uint8_t backlight_pct;  /**< 屏幕背光占空比（10..100 %） */
+} AppCtrlBatch_t;
+
+/**
+ * @brief  单次短持 sysMutex 原子校验并提交单字段或多字段控制参数（彻底消除 TOCTOU 与半写入）
+ * @param[in] batch 待提交的参数请求结构体指针（非空）
+ * @return AppErr_t APP_OK 全部合法并原子生效；APP_ERR_PARAM 越界或回差不足；APP_ERR_PERM 自动模式拒写手动启停
+ * @note   所有硬件与防抖写盘副作用均在释放 sysMutex 后执行，持锁耗时 < 10 us
+ */
+AppErr_t AppCtrl_ApplyBatch(const AppCtrlBatch_t *batch);
 
 #endif /* APP_DATA_H */

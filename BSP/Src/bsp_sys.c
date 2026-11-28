@@ -313,6 +313,63 @@ uint32_t Bsp_RtcGetUnixTime(void)
          ((uint32_t)dt.min * 60UL) + (uint32_t)dt.sec;
 }
 
+AppErr_t Bsp_RtcSetUnixTime(uint32_t local_unix)
+{
+  /* STM32 硬件 RTC 仅支持 2000-01-01 00:00:00 (946684800) 至 2099-12-31 23:59:59 (4102444799) */
+  static const uint32_t k_unix_2000 = 946684800UL;
+  static const uint32_t k_unix_2099_end = 4102444799UL;
+  BspDateTime_t dt;
+  uint32_t sec_since_2000;
+  uint32_t days;
+  uint32_t rem;
+  uint16_t year = 2000U;
+  uint8_t month = 1U;
+
+  if ((local_unix < k_unix_2000) || (local_unix > k_unix_2099_end))
+  {
+    return APP_ERR_PARAM;
+  }
+
+  sec_since_2000 = local_unix - k_unix_2000;
+  days = sec_since_2000 / 86400UL;
+  rem = sec_since_2000 % 86400UL;
+
+  dt.hour = (uint8_t)(rem / 3600UL);
+  rem %= 3600UL;
+  dt.min = (uint8_t)(rem / 60UL);
+  dt.sec = (uint8_t)(rem % 60UL);
+
+  /* 从 2000 年起逐年扣减整年天数，准确覆盖闰年（含 2000 世纪闰年） */
+  for (;;)
+  {
+    uint32_t year_days = (IsLeapYear(year) != 0U) ? 366UL : 365UL;
+    if (days < year_days)
+    {
+      break;
+    }
+    days -= year_days;
+    year++;
+  }
+
+  /* 逐月扣减当月天数得到 1..12 月与 1..31 日 */
+  while (month <= 12U)
+  {
+    uint32_t m_days = (uint32_t)DaysInMonth(year, month);
+    if (days < m_days)
+    {
+      break;
+    }
+    days -= m_days;
+    month++;
+  }
+
+  dt.year = year;
+  dt.month = month;
+  dt.day = (uint8_t)(days + 1UL);
+
+  return Bsp_RtcSetDateTime(&dt);
+}
+
 uint32_t Bsp_BkpRead(uint32_t dr_idx)
 {
   if (dr_idx > RTC_BKP_DR19)

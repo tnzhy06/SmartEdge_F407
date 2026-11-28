@@ -1,6 +1,6 @@
 /**
  * @file    app_monitor.c
- * @brief   系统监控任务（defaultTask）M3 阶段实现
+ * @brief   系统监控任务（defaultTask）M4 阶段实现
  * @date    2026-11-28
  * @note    每 500 ms 翻转 LED2（1 Hz 心跳）；每 1 s 更新运行秒数并轮询 2 s 防抖配置写盘；
  *          每 10 s 采集一条快照写入 CCMRAM 历史趋势数组供 Trend 页面展示
@@ -21,8 +21,9 @@
 /** @brief 历史趋势自动采样周期（单位：秒） */
 #define MONITOR_TREND_PERIOD_S 10U
 
-/** @brief 监控任务独享静态状态快照（避免在 1.5 KB 栈的 defaultTask 栈帧上分配大结构体） */
+/** @brief 监控任务独享静态状态与配置快照（避免在 1.5 KB 栈的 defaultTask 栈帧上分配大结构体） */
 static AppState_t s_mon_snap;
+static AppConfig_t s_mon_cfg;
 
 /**
  * @brief  打印系统上电启动横幅（含固件阶段、复位原因、RTC 时间、配置来源与内存信息）
@@ -33,10 +34,11 @@ static void PrintBootBanner(void)
   AppErr_t rtc_err;
 
   AppData_GetSnapshot(&s_mon_snap);
+  AppCfg_GetCurrent(&s_mon_cfg);
   rtc_err = Bsp_RtcGetDateTime(&dt);
 
   Bsp_CliPrintf("\r\n========================================\r\n");
-  Bsp_CliPrintf(" SmartEdge_F407 [M3: RS-485 + Dual CAN]\r\n");
+  Bsp_CliPrintf(" SmartEdge_F407 [M4: ETH + Modbus TCP + SNTP]\r\n");
   Bsp_CliPrintf(" Reset Reason : %s (code=%u, hung=0x%02X)\r\n",
                 Bsp_SysResetReasonStr((ResetReason_t)s_mon_snap.reset_reason),
                 (unsigned int)s_mon_snap.reset_reason,
@@ -58,6 +60,16 @@ static void PrintBootBanner(void)
                 (int)(s_mon_snap.temp_stop_x10 / 10), (int)(s_mon_snap.temp_stop_x10 % 10),
                 (unsigned int)s_mon_snap.backlight_pct,
                 (unsigned int)AppCfg_IsTouchCalibrated());
+  Bsp_CliPrintf(" Net Config   : %s | IP=%u.%u.%u.%u | GW=%u.%u.%u.%u\r\n",
+                ((s_mon_cfg.flags & APP_CFG_FLAG_DHCP) != 0U) ? "DHCP" : "STATIC",
+                (unsigned int)(s_mon_cfg.static_ip & 0xFFU),
+                (unsigned int)((s_mon_cfg.static_ip >> 8) & 0xFFU),
+                (unsigned int)((s_mon_cfg.static_ip >> 16) & 0xFFU),
+                (unsigned int)((s_mon_cfg.static_ip >> 24) & 0xFFU),
+                (unsigned int)(s_mon_cfg.static_gw & 0xFFU),
+                (unsigned int)((s_mon_cfg.static_gw >> 8) & 0xFFU),
+                (unsigned int)((s_mon_cfg.static_gw >> 16) & 0xFFU),
+                (unsigned int)((s_mon_cfg.static_gw >> 24) & 0xFFU));
   Bsp_CliPrintf(" PA4 Flash CS : %s | FreeRTOS Heap: %lu B\r\n",
                 (Bsp_FlashGuardIsHigh() != 0U) ? "HIGH (SAFE)" : "LOW (WARN)",
                 (unsigned long)xPortGetFreeHeapSize());

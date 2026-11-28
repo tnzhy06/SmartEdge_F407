@@ -1,8 +1,9 @@
 /**
  * @file    app_cli.c
- * @brief   串口调试命令行任务（CliTask）M3 阶段实现
+ * @brief   串口调试命令行任务（CliTask）M4 阶段实现
  * @date    2026-11-28
- * @note    依赖 bsp_uart_cli、bsp_sys、app_data、app_cfg、app_hmi、app_fansim 与 FreeRTOS 栈统计接口
+ * @note    依赖 bsp_uart_cli、bsp_sys、bsp_eth、app_data、app_cfg、app_hmi、app_fansim、
+ *          app_net、app_modbus_tcp 与 FreeRTOS 栈统计接口
  */
 
 #include "app_cli.h"
@@ -10,7 +11,10 @@
 #include "app_data.h"
 #include "app_fansim.h"
 #include "app_hmi.h"
+#include "app_modbus_tcp.h"
+#include "app_net.h"
 #include "bsp_can.h"
+#include "bsp_eth.h"
 #include "bsp_rs485.h"
 #include "bsp_sys.h"
 #include "bsp_uart_cli.h"
@@ -28,6 +32,7 @@ extern osThreadId_t HmiTaskHandle;
 extern osThreadId_t ControlTaskHandle;
 extern osThreadId_t FanSimTaskHandle;
 extern osThreadId_t SensorTaskHandle;
+extern osThreadId_t NetTaskHandle;
 
 /** @brief 单行命令最大缓存长度（字节） */
 #define CLI_LINE_MAX 128U
@@ -62,14 +67,75 @@ static uint8_t ParseDigits(const char *s, uint8_t len, uint16_t *out)
 }
 
 /**
- * @brief  处理 "help" 命令：打印 M3 阶段可用命令清单
+ * @brief  严格解析点分十进制 IPv4 字符串（a.b.c.d，每段 0..255）为网络字节序 uint32_t
+ * @param[in]  s      待解析字符串首地址
+ * @param[out] out_ip 输出网络字节序 IPv4 地址
+ * @return uint8_t    1 解析成功，0 格式或数值非法
+ */
+static uint8_t ParseIpv4(const char *s, uint32_t *out_ip)
+{
+  uint32_t octets[4] = {0UL, 0UL, 0UL, 0UL};
+  const char *p = s;
+
+  if ((s == NULL) || (out_ip == NULL))
+  {
+    return 0U;
+  }
+
+  for (uint8_t idx = 0U; idx < 4U; idx++)
+  {
+    uint32_t val = 0UL;
+    uint8_t digits = 0U;
+
+    while ((*p >= '0') && (*p <= '9'))
+    {
+      val = (val * 10UL) + (uint32_t)(*p - '0');
+      if (val > 255UL)
+      {
+        return 0U;
+      }
+      p++;
+      digits++;
+    }
+    if (digits == 0U)
+    {
+      return 0U;
+    }
+    octets[idx] = val;
+
+    if (idx < 3U)
+    {
+      if (*p != '.')
+      {
+        return 0U;
+      }
+      p++;
+    }
+  }
+
+  if (*p != '\0')
+  {
+    return 0U;
+  }
+
+  *out_ip = APP_CFG_IPV4(octets[0], octets[1], octets[2], octets[3]);
+  return 1U;
+}
+
+/**
+ * @brief  处理 "help" 命令：打印 M4 阶段可用命令清单
  */
 static void CmdHelp(void)
 {
-  Bsp_CliPrintf("Available commands (M3):\r\n");
+  Bsp_CliPrintf("Available commands (M4):\r\n");
   Bsp_CliPrintf("  help                              - Show this help\r\n");
-  Bsp_CliPrintf("  status                            - Show sensor/CAN/HMI/CFG/RTOS status\r\n");
+  Bsp_CliPrintf("  status                            - Show sensor/CAN/NET/HMI/CFG/RTOS status\r\n");
   Bsp_CliPrintf("  bus                               - Show CAN1/CAN2 & RS-485 hardware regs\r\n");
+  Bsp_CliPrintf("  net [status]                      - Show ETH PHY/IP/Modbus TCP/SNTP diag\r\n");
+  Bsp_CliPrintf("  net mode static|dhcp              - Switch IP mode & auto-save\r\n");
+  Bsp_CliPrintf("  net ip <ip> <mask> <gw>           - Set static IPv4/Mask/GW & auto-save\r\n");
+  Bsp_CliPrintf("  net ntp <ip|auto>                 - Set custom NTP IP or public DNS pool\r\n");
+  Bsp_CliPrintf("  sntp sync                         - Trigger immediate SNTP time sync\r\n");
   Bsp_CliPrintf("  fault stall on|off                - Inject/clear CAN2 fan stall fault\r\n");
   Bsp_CliPrintf("  fault timeout on|off              - Inject/clear CAN2 cmd ACK timeout\r\n");
   Bsp_CliPrintf("  fault offline on|off              - Inject/clear CAN2 node offline fault\r\n");
@@ -83,11 +149,12 @@ static void CmdHelp(void)
 }
 
 /**
- * @brief  处理 "status" 命令：打印复位原因、RTC、温湿度、CAN/控制状态、HMI 内存与 6 任务栈水位
+ * @brief  处理 "status" 命令：打印复位原因、RTC、温湿度、CAN/控制状态、网络、HMI 内存与 7 任务栈水位
  */
 static void CmdStatus(void)
 {
   AppState_t snap;
+  AppNetStatus_t net_st;
   AppHmiMemStats_t lv_mem;
   BspDateTime_t dt = {0};
   AppErr_t rtc_err;
@@ -97,9 +164,11 @@ static void CmdStatus(void)
   uint32_t ctrl_wm = 0U;
   uint32_t sim_wm = 0U;
   uint32_t sens_wm = 0U;
+  uint32_t net_wm = 0U;
   int16_t abs_t;
 
   AppData_GetSnapshot(&snap);
+  AppNet_GetStatus(&net_st);
   AppHmi_GetMemStats(&lv_mem);
   rtc_err = Bsp_RtcGetDateTime(&dt);
 
@@ -128,10 +197,14 @@ static void CmdStatus(void)
   {
     sens_wm = (uint32_t)uxTaskGetStackHighWaterMark((TaskHandle_t)SensorTaskHandle);
   }
+  if (NetTaskHandle != NULL)
+  {
+    net_wm = (uint32_t)uxTaskGetStackHighWaterMark((TaskHandle_t)NetTaskHandle);
+  }
 
   abs_t = (snap.temp_x10 < 0) ? (int16_t)(-snap.temp_x10) : snap.temp_x10;
 
-  Bsp_CliPrintf("---- SmartEdge_F407 Status (M3) ----\r\n");
+  Bsp_CliPrintf("---- SmartEdge_F407 Status (M4) ----\r\n");
   Bsp_CliPrintf(" Reset   : %s (code=%u, hung=0x%02X)\r\n",
                 Bsp_SysResetReasonStr((ResetReason_t)snap.reset_reason),
                 (unsigned int)snap.reset_reason,
@@ -173,6 +246,15 @@ static void CmdStatus(void)
                 (unsigned int)snap.fault_mask,
                 (unsigned long)snap.can_err_cnt,
                 (unsigned int)AppFanSim_GetInjectMask());
+  Bsp_CliPrintf(" Net     : Link=%s | Mode=%s | IP=%u.%u.%u.%u | NTP=%s | Cli=%u\r\n",
+                Bsp_EthLinkModeStr((BspEthLinkMode_t)net_st.link_mode),
+                (net_st.use_dhcp != 0U) ? "DHCP" : "STATIC",
+                (unsigned int)(snap.ipv4_addr & 0xFFU),
+                (unsigned int)((snap.ipv4_addr >> 8) & 0xFFU),
+                (unsigned int)((snap.ipv4_addr >> 16) & 0xFFU),
+                (unsigned int)((snap.ipv4_addr >> 24) & 0xFFU),
+                (snap.sntp_synced != 0U) ? "OK" : "WAIT",
+                (unsigned int)net_st.active_clients);
   Bsp_CliPrintf(" Config  : Src=%s | T_ON=%d.%d C | T_OFF=%d.%d C | BL=%u%% | Cal=%u\r\n",
                 (AppCfg_IsLoadedFromFlash() != 0U) ? "Sector11" : "DEFAULT",
                 (int)(snap.temp_start_x10 / 10), (int)(snap.temp_start_x10 % 10),
@@ -191,9 +273,10 @@ static void CmdStatus(void)
   Bsp_CliPrintf(" RTOS    : FreeHeap=%lu B (MinEver=%lu B)\r\n",
                 (unsigned long)xPortGetFreeHeapSize(),
                 (unsigned long)xPortGetMinimumEverFreeHeapSize());
-  Bsp_CliPrintf(" StackWM : Mon=%lu | Cli=%lu | Hmi=%lu | Ctrl=%lu | Sim=%lu | Sens=%lu W\r\n",
+  Bsp_CliPrintf(" StackWM : Mon=%lu | Cli=%lu | Hmi=%lu | Ctrl=%lu | Sim=%lu | Sens=%lu | Net=%lu W\r\n",
                 (unsigned long)mon_wm, (unsigned long)cli_wm, (unsigned long)hmi_wm,
-                (unsigned long)ctrl_wm, (unsigned long)sim_wm, (unsigned long)sens_wm);
+                (unsigned long)ctrl_wm, (unsigned long)sim_wm, (unsigned long)sens_wm,
+                (unsigned long)net_wm);
 }
 
 /**
@@ -256,6 +339,191 @@ static void CmdBusDiag(void)
     hex_buf[sizeof(hex_buf) - 1U] = '\0';
     Bsp_CliPrintf("        LastRX:%s\r\n", hex_buf);
   }
+}
+
+/**
+ * @brief  打印 ETH PHY/MAC 底层寄存器、LwIP IP/DNS、Modbus TCP 统计与 SNTP 状态
+ */
+static void PrintNetDiag(void)
+{
+  BspEthDiag_t eth;
+  AppNetStatus_t net;
+  ModbusTcpStats_t mb;
+
+  Bsp_EthGetDiag(&eth);
+  AppNet_GetStatus(&net);
+  ModbusTcp_GetStats(&mb);
+
+  Bsp_CliPrintf("---- Network & Ethernet Diag (M4) ----\r\n");
+  Bsp_CliPrintf(" PHY    : Ready=%u Addr=%u ID1=0x%04X Link=%s PA4=%u\r\n",
+                (unsigned int)eth.phy_ready, (unsigned int)eth.phy_addr,
+                (unsigned int)eth.id1,
+                Bsp_EthLinkModeStr((BspEthLinkMode_t)eth.link_mode),
+                (unsigned int)eth.pa4_high);
+  Bsp_CliPrintf("          BCR=0x%04X BSR=0x%04X SCSR=0x%04X MACRun=%u gState=%lu Err=0x%lX\r\n",
+                (unsigned int)eth.bcr, (unsigned int)eth.bsr, (unsigned int)eth.scsr,
+                (unsigned int)eth.mac_started, (unsigned long)eth.eth_gstate,
+                (unsigned long)eth.eth_err_code);
+  Bsp_CliPrintf(" IPv4   : Mode=%s | IP=%u.%u.%u.%u | Mask=%u.%u.%u.%u | GW=%u.%u.%u.%u\r\n",
+                (net.use_dhcp != 0U) ? "DHCP" : "STATIC",
+                (unsigned int)(net.ipv4_addr & 0xFFU),
+                (unsigned int)((net.ipv4_addr >> 8) & 0xFFU),
+                (unsigned int)((net.ipv4_addr >> 16) & 0xFFU),
+                (unsigned int)((net.ipv4_addr >> 24) & 0xFFU),
+                (unsigned int)(net.netmask & 0xFFU),
+                (unsigned int)((net.netmask >> 8) & 0xFFU),
+                (unsigned int)((net.netmask >> 16) & 0xFFU),
+                (unsigned int)((net.netmask >> 24) & 0xFFU),
+                (unsigned int)(net.gateway & 0xFFU),
+                (unsigned int)((net.gateway >> 8) & 0xFFU),
+                (unsigned int)((net.gateway >> 16) & 0xFFU),
+                (unsigned int)((net.gateway >> 24) & 0xFFU));
+  Bsp_CliPrintf(" DNS    : DNS0=%u.%u.%u.%u | DNS1=%u.%u.%u.%u\r\n",
+                (unsigned int)(net.dns0 & 0xFFU), (unsigned int)((net.dns0 >> 8) & 0xFFU),
+                (unsigned int)((net.dns0 >> 16) & 0xFFU), (unsigned int)((net.dns0 >> 24) & 0xFFU),
+                (unsigned int)(net.dns1 & 0xFFU), (unsigned int)((net.dns1 >> 8) & 0xFFU),
+                (unsigned int)((net.dns1 >> 16) & 0xFFU), (unsigned int)((net.dns1 >> 24) & 0xFFU));
+  Bsp_CliPrintf(" Modbus : Port=%u Listen=%u Clients=%u/%u | RxOK=%lu Exc=%lu Drop=%lu (FC=0x%02X E=0x%02X)\r\n",
+                (unsigned int)APP_NET_MODBUS_PORT, (unsigned int)net.listen_ready,
+                (unsigned int)net.active_clients, (unsigned int)APP_NET_MAX_CLIENTS,
+                (unsigned long)mb.rx_ok_cnt, (unsigned long)mb.exc_cnt,
+                (unsigned long)mb.drop_cnt, (unsigned int)mb.last_fc, (unsigned int)mb.last_exc);
+  if (net.cfg_ntp_ip != 0UL)
+  {
+    Bsp_CliPrintf(" SNTP   : Run=%u Synced=%u Cnt=%lu | Custom=%u.%u.%u.%u (LAN)\r\n",
+                  (unsigned int)net.sntp_running, (unsigned int)net.sntp_synced,
+                  (unsigned long)net.sntp_sync_cnt,
+                  (unsigned int)(net.cfg_ntp_ip & 0xFFU),
+                  (unsigned int)((net.cfg_ntp_ip >> 8) & 0xFFU),
+                  (unsigned int)((net.cfg_ntp_ip >> 16) & 0xFFU),
+                  (unsigned int)((net.cfg_ntp_ip >> 24) & 0xFFU));
+  }
+  else
+  {
+    Bsp_CliPrintf(" SNTP   : Run=%u Synced=%u Cnt=%lu | Servers=ntp.aliyun.com / ntp.tencent.com\r\n",
+                  (unsigned int)net.sntp_running, (unsigned int)net.sntp_synced,
+                  (unsigned long)net.sntp_sync_cnt);
+  }
+}
+
+/**
+ * @brief  处理 "net ..." 命令：查看网络诊断或修改 IP 模式、静态 IP 与 NTP 服务器
+ * @param[in] arg "net" 之后的参数子串（NULL 或 "status" 时打印诊断）
+ */
+static void CmdNet(const char *arg)
+{
+  if ((arg == NULL) || (*arg == '\0') || (strcmp(arg, "status") == 0))
+  {
+    PrintNetDiag();
+    return;
+  }
+
+  if (strcmp(arg, "mode static") == 0)
+  {
+    AppCfg_SetNetMode(0U);
+    AppNet_RequestReconfig();
+    Bsp_CliPrintf("Net mode set to STATIC (auto-save in 2s).\r\n");
+    return;
+  }
+
+  if (strcmp(arg, "mode dhcp") == 0)
+  {
+    AppCfg_SetNetMode(1U);
+    AppNet_RequestReconfig();
+    Bsp_CliPrintf("Net mode set to DHCP (auto-save in 2s).\r\n");
+    return;
+  }
+
+  if (strncmp(arg, "ip ", 3U) == 0)
+  {
+    char tok_buf[64];
+    char *p_ip;
+    char *p_mask;
+    char *p_gw;
+    char *sp1;
+    char *sp2;
+    uint32_t ip = 0UL;
+    uint32_t mask = 0UL;
+    uint32_t gw = 0UL;
+
+    if (strlen(arg + 3U) >= sizeof(tok_buf))
+    {
+      Bsp_CliPrintf("Usage: net ip <ip> <mask> <gw>\r\n");
+      return;
+    }
+    strncpy(tok_buf, arg + 3U, sizeof(tok_buf) - 1U);
+    tok_buf[sizeof(tok_buf) - 1U] = '\0';
+
+    p_ip = tok_buf;
+    sp1 = strchr(p_ip, ' ');
+    if (sp1 == NULL)
+    {
+      Bsp_CliPrintf("Usage: net ip <ip> <mask> <gw>\r\n");
+      return;
+    }
+    *sp1 = '\0';
+    p_mask = sp1 + 1;
+    while (*p_mask == ' ')
+    {
+      p_mask++;
+    }
+    sp2 = strchr(p_mask, ' ');
+    if (sp2 == NULL)
+    {
+      Bsp_CliPrintf("Usage: net ip <ip> <mask> <gw>\r\n");
+      return;
+    }
+    *sp2 = '\0';
+    p_gw = sp2 + 1;
+    while (*p_gw == ' ')
+    {
+      p_gw++;
+    }
+
+    if ((ParseIpv4(p_ip, &ip) == 0U) || (ParseIpv4(p_mask, &mask) == 0U) ||
+        (ParseIpv4(p_gw, &gw) == 0U) || (AppCfg_SetStaticNet(ip, mask, gw) != APP_OK))
+    {
+      Bsp_CliPrintf("Error: invalid IPv4/Mask/GW format.\r\n");
+      return;
+    }
+
+    AppNet_RequestReconfig();
+    {
+      AppNetStatus_t cur_net;
+      AppNet_GetStatus(&cur_net);
+      Bsp_CliPrintf("Static IP updated to %s / %s GW %s (auto-save in 2s).\r\n", p_ip, p_mask, p_gw);
+      if (cur_net.use_dhcp != 0U)
+      {
+        Bsp_CliPrintf("Note: currently in DHCP mode; run 'net mode static' to apply.\r\n");
+      }
+    }
+    return;
+  }
+
+  if (strncmp(arg, "ntp ", 4U) == 0)
+  {
+    const char *val = arg + 4U;
+    uint32_t ntp_ip = 0UL;
+
+    if (strcmp(val, "auto") == 0)
+    {
+      AppCfg_SetNtpIp(0UL);
+      AppNet_RequestReconfig();
+      Bsp_CliPrintf("SNTP server set to AUTO (ntp.aliyun.com / ntp.tencent.com).\r\n");
+      return;
+    }
+    if ((ParseIpv4(val, &ntp_ip) == 0U) || (ntp_ip == 0UL) || (ntp_ip == 0xFFFFFFFFUL))
+    {
+      Bsp_CliPrintf("Usage: net ntp <ip|auto>\r\n");
+      return;
+    }
+    AppCfg_SetNtpIp(ntp_ip);
+    AppNet_RequestReconfig();
+    Bsp_CliPrintf("SNTP primary server set to %s (auto-save in 2s).\r\n", val);
+    return;
+  }
+
+  Bsp_CliPrintf("Usage: net [status] | net mode static|dhcp | net ip <ip> <mask> <gw> | net ntp <ip|auto>\r\n");
 }
 
 /**
@@ -448,6 +716,19 @@ static void DispatchLine(char *line)
   {
     CmdBusDiag();
   }
+  else if (strcmp(line, "net") == 0)
+  {
+    CmdNet(NULL);
+  }
+  else if (strncmp(line, "net ", 4U) == 0)
+  {
+    CmdNet(line + 4U);
+  }
+  else if (strcmp(line, "sntp sync") == 0)
+  {
+    AppNet_RequestSntpSync();
+    Bsp_CliPrintf("SNTP sync requested.\r\n");
+  }
   else if (strncmp(line, "fault ", 6U) == 0)
   {
     CmdFault(line + 6U);
@@ -480,9 +761,10 @@ static void DispatchLine(char *line)
   {
     AppConfig_t def;
 
-    /* 先同步重置 s_cfg、触摸矩阵、g_sys 与背光硬件，再立即落盘，避免写盘期间/失败产生半重置分裂 */
+    /* 先同步重置 s_cfg、触摸矩阵、g_sys 与背光硬件，再通知网络重配并立即落盘 */
     AppCfg_ApplyDefaultMemory(&def);
     AppData_ApplyConfig(&def);
+    AppNet_RequestReconfig();
     if (AppCfg_FlushNow() == APP_OK)
     {
       Bsp_CliPrintf("Config restored to defaults and saved.\r\n");

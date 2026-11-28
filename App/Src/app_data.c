@@ -78,7 +78,7 @@ void AppData_Init(const AppConfig_t *cfg, ResetReason_t rst, uint16_t hung_mask)
   g_sys.temp_start_x10 = 300;
   g_sys.temp_stop_x10 = 270;
   g_sys.backlight_pct = 80U;
-  g_sys.ipv4_addr = 0x6401A8C0UL; /* 默认静态 192.168.1.100 */
+  g_sys.ipv4_addr = APP_CFG_DEFAULT_STATIC_IP; /* 默认静态 192.168.31.100 */
 
   if (cfg != NULL)
   {
@@ -86,7 +86,7 @@ void AppData_Init(const AppConfig_t *cfg, ResetReason_t rst, uint16_t hung_mask)
     g_sys.temp_stop_x10 = cfg->temp_stop_x10;
     g_sys.manual_target_rpm = cfg->manual_rpm_def;
     g_sys.backlight_pct = cfg->backlight_pct;
-    g_sys.ipv4_addr = cfg->static_ip;
+    g_sys.ipv4_addr = ((cfg->flags & APP_CFG_FLAG_DHCP) != 0U) ? 0UL : cfg->static_ip;
   }
 
   g_sys.reset_reason = (uint16_t)rst;
@@ -108,7 +108,7 @@ void AppData_ApplyConfig(const AppConfig_t *cfg)
   g_sys.temp_stop_x10 = cfg->temp_stop_x10;
   g_sys.manual_target_rpm = cfg->manual_rpm_def;
   g_sys.backlight_pct = cfg->backlight_pct;
-  g_sys.ipv4_addr = cfg->static_ip;
+  g_sys.ipv4_addr = ((cfg->flags & APP_CFG_FLAG_DHCP) != 0U) ? 0UL : cfg->static_ip;
   bl_pct = g_sys.backlight_pct;
   UnlockState();
 
@@ -196,6 +196,15 @@ void AppData_UpdateRtcTime(uint32_t rtc_unix_ts)
 {
   LockState();
   g_sys.rtc_unix_ts = rtc_unix_ts;
+  UnlockState();
+}
+
+void AppData_UpdateNet(uint8_t link_up, uint32_t ipv4, uint8_t sntp_synced)
+{
+  LockState();
+  g_sys.eth_link_up = (link_up != 0U) ? 1U : 0U;
+  g_sys.ipv4_addr = ipv4;
+  g_sys.sntp_synced = (sntp_synced != 0U) ? 1U : 0U;
   UnlockState();
 }
 
@@ -311,5 +320,122 @@ AppErr_t AppCtrl_SetBacklight(uint8_t pct)
   /* 解锁后再操作定时器比较寄存器并标记 2 s 防抖写盘 */
   Bsp_LcdSetBacklight(pct);
   SyncConfigFromSnapshot();
+  return APP_OK;
+}
+
+AppErr_t AppCtrl_ApplyBatch(const AppCtrlBatch_t *batch)
+{
+  uint8_t eff_mode;
+  int16_t eff_start;
+  int16_t eff_stop;
+  int16_t snap_start;
+  int16_t snap_stop;
+  uint16_t snap_rpm;
+  uint8_t snap_bl;
+  uint8_t need_ctrl_notify;
+  uint8_t need_cfg_sync;
+
+  if (batch == NULL)
+  {
+    return APP_ERR_PARAM;
+  }
+
+  /* 先做与共享状态无关的单字段合法性检验，减少持锁时间 */
+  if ((batch->set_mode != 0U) &&
+      (batch->mode != CTRL_MODE_AUTO) && (batch->mode != CTRL_MODE_MANUAL))
+  {
+    return APP_ERR_PARAM;
+  }
+  if ((batch->set_run != 0U) && (batch->manual_run > 1U))
+  {
+    return APP_ERR_PARAM;
+  }
+  if ((batch->set_rpm != 0U) &&
+      ((batch->manual_rpm < APP_FAN_RPM_MIN) || (batch->manual_rpm > APP_FAN_RPM_MAX)))
+  {
+    return APP_ERR_PARAM;
+  }
+  if ((batch->set_backlight != 0U) &&
+      ((batch->backlight_pct < APP_BACKLIGHT_MIN_PCT) ||
+       (batch->backlight_pct > APP_BACKLIGHT_MAX_PCT)))
+  {
+    return APP_ERR_PARAM;
+  }
+
+  /* 单次短持 sysMutex：基于实时 g_sys 完成跨字段联合校验并原子写入，彻底消除 TOCTOU 与半写入 */
+  LockState();
+
+  eff_mode = (batch->set_mode != 0U) ? batch->mode : g_sys.ctrl_mode;
+  if ((batch->set_run != 0U) && (batch->from_modbus != 0U) && (eff_mode == CTRL_MODE_AUTO))
+  {
+    UnlockState();
+    return APP_ERR_PERM;
+  }
+
+  eff_start = (batch->set_t_start != 0U) ? batch->temp_start_x10 : g_sys.temp_start_x10;
+  eff_stop = (batch->set_t_stop != 0U) ? batch->temp_stop_x10 : g_sys.temp_stop_x10;
+  if ((batch->set_t_start != 0U) || (batch->set_t_stop != 0U))
+  {
+    if ((eff_stop < APP_TEMP_THRESH_MIN_X10) || (eff_stop > APP_TEMP_THRESH_MAX_X10) ||
+        (eff_start < APP_TEMP_THRESH_MIN_X10) || (eff_start > APP_TEMP_THRESH_MAX_X10) ||
+        ((eff_start - eff_stop) < APP_TEMP_HYST_MIN_X10))
+    {
+      UnlockState();
+      return APP_ERR_PARAM;
+    }
+  }
+
+  if (batch->set_mode != 0U)
+  {
+    g_sys.ctrl_mode = batch->mode;
+  }
+  if (batch->set_run != 0U)
+  {
+    g_sys.manual_run = batch->manual_run;
+  }
+  if (batch->set_rpm != 0U)
+  {
+    g_sys.manual_target_rpm = batch->manual_rpm;
+  }
+  if (batch->set_t_start != 0U)
+  {
+    g_sys.temp_start_x10 = batch->temp_start_x10;
+  }
+  if (batch->set_t_stop != 0U)
+  {
+    g_sys.temp_stop_x10 = batch->temp_stop_x10;
+  }
+  if (batch->set_backlight != 0U)
+  {
+    g_sys.backlight_pct = batch->backlight_pct;
+  }
+
+  snap_start = g_sys.temp_start_x10;
+  snap_stop = g_sys.temp_stop_x10;
+  snap_rpm = g_sys.manual_target_rpm;
+  snap_bl = g_sys.backlight_pct;
+  UnlockState();
+
+  /* 解锁后再执行背光 PWM 更新、ControlTask 唤醒与配置防抖同步 */
+  if (batch->set_backlight != 0U)
+  {
+    Bsp_LcdSetBacklight(snap_bl);
+  }
+
+  need_ctrl_notify = (uint8_t)((batch->set_mode != 0U) || (batch->set_run != 0U) ||
+                               (batch->set_rpm != 0U) || (batch->set_t_start != 0U) ||
+                               (batch->set_t_stop != 0U));
+  if (need_ctrl_notify != 0U)
+  {
+    AppControl_NotifyUpdate();
+  }
+
+  need_cfg_sync = (uint8_t)((batch->set_rpm != 0U) || (batch->set_t_start != 0U) ||
+                            (batch->set_t_stop != 0U) || (batch->set_backlight != 0U));
+  if (need_cfg_sync != 0U)
+  {
+    AppCfg_SyncRuntimeParams(snap_start, snap_stop, snap_rpm, snap_bl);
+  }
+
   return APP_OK;
 }
