@@ -57,3 +57,14 @@ Desktop.ini
 
 # --- 第三方硬件模块资料文件夹（docs/ 下仅提交自研基线 .md 文档） ---
 docs/*/
+
+# --- PC 上位机（Python / uv / PyInstaller） ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+tools/pc_host/dist/
+tools/pc_host/build/
+tools/pc_host/*.spec
+tools/pc_host/recordings/

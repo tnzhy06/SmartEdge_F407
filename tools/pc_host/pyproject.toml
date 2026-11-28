@@ -1,0 +1,31 @@
+[project]
+name = "smartedge-host"
+version = "0.4.0"
+description = "SmartEdge_F407 PC 上位机监控、协议验收与故障演示控制台"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.8.0",
+    "pyqtgraph>=0.13.7",
+    "pyserial>=3.5",
+]
+
+[project.scripts]
+smartedge-host = "smartedge_host.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pyinstaller>=6.10.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/smartedge_host"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
