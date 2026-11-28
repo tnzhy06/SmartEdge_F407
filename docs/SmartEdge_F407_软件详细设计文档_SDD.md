@@ -5,12 +5,12 @@
 | 项目 | 内容 |
 | --- | --- |
 | **文档编号** | `SE-F407-SDD-001` |
-| **文档版本** | `V1.2` |
-| **文档状态** | 基线更新（M3 实测同步） |
+| **文档版本** | `V1.3` |
+| **文档状态** | 基线更新（M4 实测同步） |
 | **项目名称** | SmartEdge_F407 工业边缘采集网关与本地触控终端 |
 | **工程根目录** | `D:\SmartEdge_F407`（STM32CubeMX 原生 CMake 工程，纯 C11） |
-| **上游基线** | [软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001`）<br>[硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001`）<br>[软件架构设计文档（SAD）](./SmartEdge_F407_软件架构设计文档_SAD.md)（`SE-F407-SAD-001` V2.1） |
-| **编制日期** | 2026-11-28 |
+| **上游基线** | [软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001`）<br>[硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001`）<br>[软件架构设计文档（SAD）](./SmartEdge_F407_软件架构设计文档_SAD.md)（`SE-F407-SAD-001` V2.3） |
+| **编制日期** | 2026-11-29 |
 
 ### 修订记录
 
@@ -19,6 +19,7 @@
 | `V1.0` | 2026-11-25 | 完成全系统 9 个 BSP 驱动模块、5 个核心服务/协议模块、8 个 FreeRTOS 任务及 2 个扩展预留模块的详细设计，并附设计评审风险核查表与分阶段联调路线。 |
 | `V1.1` | 2026-11-27 | 同步 M2 阶段实测落地细节：LVGL v9.6.0 采用原生 `LV_COLOR_FORMAT_RGB565_SWAPPED`（零刷屏字节交换）、`.ccmram` 内存池扩容至 `48 KB`（`LV_MEM_POOL_ALLOC` 绑定）、`ST7789` 实测非反显（`0x20 INVOFF`）与 `flush_wait_cb` 阻塞等 `lcdDmaSem` + 超时自恢复、`bsp_flash`/`app_cfg` 提前至 M2 落地并细化 API 签名。 |
 | `V1.2` | 2026-11-28 | 同步 M3 阶段实测落地细节：细化 `bsp_rs485`/`bsp_can` 硬件诊断快照 API 与 CLI `bus` 命令、补充 `AppState_t.can_online` 与 `AppData_UpdateCanFeedback()` 签名、`AppControl_NotifyUpdate()`/`AppControl_ResetCanTimers()` 联动以及节点失联时收敛从属故障位策略。 |
+| `V1.3` | 2026-11-29 | 同步 M4 阶段实测落地细节：默认静态网段更新为 `192.168.31.100/24`（网关 `192.168.31.1`）；细化 `bsp_eth` 完整 API（新版 HAL `HAL_ETH_STATE_STARTED` 热插拔切换与缓存式 MDIO 诊断防并发）、`app_cfg` 网络配置 API、`app_modbus_tcp` 统计与两阶段 `0x10` 校验、`app_net`（`LOCK_TCPIP_CORE`、取消 `EthLink` 线程、静态 IP 自动补配 DNS、SNTP `1 h` 周期与原子回调解耦）及 CLI `net` 诊断/配置命令。 |
 
 ---
 
@@ -158,9 +159,9 @@ typedef struct __attribute__((aligned(4))) {
     uint16_t manual_rpm_def;   /* [12..13] 默认 1500 RPM */
     uint8_t  backlight_pct;    /* [14]     默认 80 % (10..100) */
     uint8_t  rs485_slave_id;   /* [15]     默认 0x01 */
-    uint32_t static_ip;        /* [16..19] 默认 192.168.1.100 (0x6401A8C0) */
+    uint32_t static_ip;        /* [16..19] 默认 192.168.31.100 (0x641FA8C0) */
     uint32_t static_mask;      /* [20..23] 默认 255.255.255.0 */
-    uint32_t static_gw;        /* [24..27] 默认 192.168.1.1 */
+    uint32_t static_gw;        /* [24..27] 默认 192.168.31.1 (0x011FA8C0) */
     uint32_t ntp_ip;           /* [28..31] 可选局域网 NTP IP（0 表示走域名/默认池） */
     float    touch_cal[6];     /* [32..55] 4 点仿射校准系数 A,B,C,D,E,F (24 B) */
     uint8_t  reserved[68];     /* [56..123] 预留扩展字节 */
@@ -319,16 +320,25 @@ typedef struct {
   - 仅当 `PD12 (TP_IRQ) == GPIO_PIN_RESET` 时读取；软件 SPI（约 `1 MHz` 节拍）连续发 `0xD0` (X) 与 `0x90` (Y) 采样 `5` 组 12-bit 值，丢弃首点防切换瞬态或对 5 点排序去掉最大/最小取中间 3 点均值。
   - `Bsp_TouchSolveAffine4Pt()`：用前 3 点求解 3×3 线性方程组得 `A..F`，再用第 4 点做残差验证（允许误差 `≤ 12 px`），验证失败返回 `APP_ERR_PARAM` 提示重新校准。
 
-### 4.7 `bsp_eth`（LAN8720 复位与非阻塞链路检测）
+### 4.7 `bsp_eth`（LAN8720 复位、热插拔与非阻塞链路检测）
 
 - **对外 API**：
   ```c
-  AppErr_t Bsp_EthPhySoftReset(void);
-  uint8_t  Bsp_EthIsLinkUp(void);  /* 读 PHY Addr=1 Reg1 (BSR) bit2 */
+  AppErr_t         Bsp_EthPhySoftReset(void);
+  void             Bsp_EthMarkLwipReady(void);
+  uint8_t          Bsp_EthIsLwipReady(void);
+  BspEthLinkMode_t Bsp_EthGetLinkMode(void);
+  uint8_t          Bsp_EthIsLinkUp(void);
+  AppErr_t         Bsp_EthStartMac(BspEthLinkMode_t mode);
+  AppErr_t         Bsp_EthStopMac(void);
+  const char      *Bsp_EthLinkModeStr(BspEthLinkMode_t mode);
+  void             Bsp_EthRefreshDiag(BspEthLinkMode_t mode);
+  void             Bsp_EthGetDiag(BspEthDiag_t *out);
   ```
-- **内部逻辑**：
-  - 核查 `PA4 == HIGH`；通过 `HAL_ETH_WritePHYRegister(&heth, 1, 0x00, 0x8000)` 执行 PHY 软复位，轮询等待 bit15 清零（超时 500 ms），随后开启自动协商（`0x1000`）。
-  - **关键防卡死**：初始化阶段**不死等网线插入（Link Up）**，无网线时仍正常返回，由 `NetTask` 每 `500 ms` 周期调 `Bsp_EthIsLinkUp()` 动态感知插拔。
+- **内部逻辑（FW_F4 V1.28.3 实测防坑）**：
+  - `Bsp_EthPhySoftReset()` 在 `ethernetif.c` 的 `USER CODE PHY_PRE_CONFIG` 中先判 `hal_eth_init_status == HAL_OK` 再调用（任一失败直接置 link/netif down 并返回，彻底规避未接模块或 `PA1` 缺失时进入 `Error_Handler()` 死机或 `LAN8742_Init` 幽灵地址误匹配）；内部核查 `PA4 == HIGH`、调 `HAL_ETH_SetMDIOClockRange(&heth)`、通过真实 `ID1` 校验探测地址 `1`（兜底扫描 `0..31` `Reg18 SMR` + `ID1`）、写 `BMCR = 0x8000` 软复位（超时 500 ms）并写 `0x1200` 重启自协商。
+  - **热插拔与故障隔离守卫**：统一由 `IsEthHalReady()` 仅放行 `READY`/`STARTED` 态（显式拦截 `RESET` 与 `HAL_ETH_STATE_ERROR`）；`Bsp_EthGetLinkMode()` 在调 `LAN8742_GetLinkState()` 前二次校验真实 PHY `ID1`（非 `0x0000`/`0xFFFF`），防止运行期 MDIO 断线误报 `10M-HD`。`Bsp_EthStopMac()` 在 `HAL_ETH_STATE_STARTED` 时调 `HAL_ETH_Stop_IT(&heth)` 回到 `READY`，`Bsp_EthStartMac()` 在 `READY` 态重配并重启（`ETH_UpdateDescriptor` 复用原有缓冲，零 `RX_POOL` 泄漏）。
+  - **零 MDIO 并发竞态**：MDIO 寄存器读写严格限定在 `NetTask` 内执行，经 `Bsp_EthRefreshDiag()` 缓存快照供 `CliTask` 通过 `Bsp_EthGetDiag()` 无锁读取。
 
 ### 4.8 `bsp_sdcard` & 4.9 `bsp_uart_cli`
 
@@ -368,6 +378,7 @@ typedef struct {
   AppErr_t AppCtrl_SetManualRpm(uint16_t rpm);
   AppErr_t AppCtrl_SetThresholds(int16_t start_x10, int16_t stop_x10);
   AppErr_t AppCtrl_SetBacklight(uint8_t pct);
+  AppErr_t AppCtrl_ApplyBatch(const AppCtrlBatch_t *batch); /* 单锁原子联合校验与批量提交 */
   ```
 - **核心内部逻辑**：
   - `AppCtrl_SetManualRun(run, from_modbus)`：校验 `run <= 1`（否则 `APP_ERR_PARAM`）→ 取锁检查 `if (from_modbus && g_sys.ctrl_mode == CTRL_MODE_AUTO)` 返回 `APP_ERR_PERM`（对应 Modbus 异常码 `0x04`）→ 更新 `g_sys.manual_run = run` → 解锁 → `osThreadFlagsSet(ControlTaskHandle, FLAG_CTRL_UPDATE)`。
@@ -386,6 +397,9 @@ typedef struct {
   void     AppCfg_SyncRuntimeParams(int16_t start_x10, int16_t stop_x10,
                                     uint16_t manual_rpm_def, uint8_t backlight_pct);
   void     AppCfg_UpdateTouchCal(const float cal[6]);
+  void     AppCfg_SetNetMode(uint8_t use_dhcp);
+  AppErr_t AppCfg_SetStaticNet(uint32_t ip, uint32_t mask, uint32_t gw);
+  void     AppCfg_SetNtpIp(uint32_t ntp_ip);
   void     AppCfg_MarkDirty(void);      /* 任意配置变更调用，重置 2s 计时器 */
   AppErr_t AppCfg_PollSave(void);       /* 由 defaultTask 每 1s 轮询调用 */
   AppErr_t AppCfg_FlushNow(void);       /* 立即写盘（含并发写盘有界等待） */
@@ -411,21 +425,14 @@ AppErr_t ModbusRtu_ParseKth2Resp(const uint8_t *rx, uint16_t len, uint8_t slave,
 /* 输入 1 个完整 Modbus TCP ADU，输出响应 ADU 长度（返回 0 表示静默丢弃非法帧） */
 uint16_t ModbusTcp_HandleFrame(const uint8_t *req, uint16_t req_len,
                                uint8_t *resp, uint16_t resp_max);
+void     ModbusTcp_GetStats(ModbusTcpStats_t *out);
 ```
 - **MBAP 与功能码处理逻辑**：
   1. 校验 `req_len >= 8`、`ProtocolID (req[2..3]) == 0x0000`、`mbap_len == req_len - 6`。
   2. 支持功能码：
-     - `0x04`（读输入寄存器）：合法范围 `0x0000`–`0x000B`（共 12 个寄存器，大端编码；单次读 `qty >= 1` 且 `start + qty <= 12`）。
-     - `0x03`（读保持寄存器）：同时兼容读 `0x0000–0x000B`（镜像只读状态）及 `0x0100–0x0105`（控制与参数区），方便上位机一次轮询。
-     - `0x06`（写单个保持寄存器）：
-       - `0x0100` → `AppCtrl_SetMode(val)`
-       - `0x0101` → `AppCtrl_SetManualRun(val, 1)`（自动模式返回 `APP_ERR_PERM` → 异常码 `0x04`）
-       - `0x0102` → `AppCtrl_SetManualRpm(val)`（越界返回 `APP_ERR_PARAM` → 异常码 `0x03`）
-       - `0x0103` → `AppCtrl_SetThresholds((int16_t)val, snap.temp_stop_x10)`
-       - `0x0104` → `AppCtrl_SetThresholds(snap.temp_start_x10, (int16_t)val)`
-       - `0x0105` → `AppCtrl_SetBacklight(val)`
-       - `0x01F0` → 若 `val == 0xA55A` 触发 `App_OtaRequestUpgrade()`，否则返回 `0x03`
-     - `0x10`（写多个保持寄存器）：对原子联动对（尤其是同时写 `0x0103` 与 `0x0104` 两个阈值时！）先暂存新 `T_start`/`T_stop` 再一次性调用 `AppCtrl_SetThresholds()`，避免单步校验导致把 `30/27` 整体下调到 `25/22` 时先改 `T_start=25` 被 `25 < 27` 误拦截！
+     - `0x04`（读输入寄存器）：合法范围 `0x0000`–`0x000B`（共 12 个寄存器，大端编码；单次读 `qty >= 1` 且 `end_addr <= 0x000B`，32 位计算防回绕）。
+     - `0x03`（读保持寄存器）：同时兼容读 `0x0000–0x000B`（镜像只读状态）、`0x0100–0x0105`（控制与参数区）及 `0x01F0`（OTA 预留字）。
+     - `0x06`（写单个保持寄存器）与 `0x10`（写多个保持寄存器）：入口先检查 `resp_max >= 12`，寄存器值装入 `AppCtrlBatch_t` 后统一经 `AppCtrl_ApplyBatch()` **单次短持 `sysMutex` 原子提交**——`0x06` 写单侧阈值（`0x0103`/`0x0104`）直接以锁内最新 `g_sys` 校验零 TOCTOU；`0x10` 同时改写阈值对（规避 `DR-07`）或模式+手动启停组合时要么全量生效、要么全量拒绝零半写入；`0x0105` 先校验 `val <= 0xFF` 防缩窄截断；`0x01F0` 在 M4 阶段收到 `0xA55A` 打日志并返回 `0x04`（待 M5 接入 `App_OtaRequestUpgrade()`），非魔数返回 `0x03`。
      - 不支持的功能码回复异常码 `0x01`（Illegal Function）。
 
 ### 5.5 `app_can_proto`（CAN 8 字节编解码）
@@ -608,7 +615,7 @@ stateDiagram-v2
     LINK_UP --> LINK_DOWN : Bsp_EthIsLinkUp() == 0 -> 关闭全部客户端 Socket + link_down
     state LINK_UP {
         [*] --> SVC_RUNNING
-        SVC_RUNNING : TCP:502 select(200ms) + SNTP 首次/每6h重校
+        SVC_RUNNING : TCP:502 select(200ms) + SNTP 首次/每1h重校
     }
 ```
 
@@ -627,7 +634,8 @@ stateDiagram-v2
     - 解析 `uint16_t mbap_len = (rx_buf[4] << 8) | rx_buf[5]`；若 `mbap_len < 2 || mbap_len > 254` 直接关闭该恶意/错乱连接。
     - 计算完整帧长 `frame_len = 6 + mbap_len`；若 `c->rx_len < frame_len` 则 `break` 等待下一次 `recv()`（处理半包）。
     - 否则调用 `ModbusTcp_HandleFrame(c->rx_buf, frame_len, tx_buf, sizeof(tx_buf))` 并 `send()` 回复，然后 `memmove` 移除已处理的 `frame_len` 字节继续处理可能粘在一起的下一帧（处理粘包）。
-- **SNTP 校时**：`LINK_UP` 且 `ipv4 != 0` 时调用 `sntp_init()`；实现 `sntp_set_system_time(uint32_t sec)` 回调：`Bsp_RtcSetUnixTime(sec + 8U * 3600U)` 并标记 `sntp_synced = 1`。每次 `select(200ms)` 返回后打卡 `HB_BIT_NET`。
+- **初始化与线程同步**：CubeMX 在 `StartDefaultTask` 开头调用非阻塞 `MX_LWIP_Init()`（`USER CODE 3` 停掉默认 DHCP 并置位 `Bsp_EthMarkLwipReady()`）；`NetTask` 等待就绪后在 `LOCK_TCPIP_CORE()` 保护下统一管理 `netif`、静态 IP（自动配默认网关 + `223.5.5.5` 为主备 DNS）或 DHCP、跨速率链路切换检测以及 SNTP。监听与客户端 Socket 均启用 `300 ms` 收发超时（兼顾 M5 看门狗宽限期）、`TCP_NODELAY` 与 `SO_REUSEADDR`。
+- **SNTP 校时**：公网域名解析（`ntp.aliyun.com` / `ntp.tencent.com`）由 `NetTask` 经带代际号 `s_dns_gen` 的 `dns_gethostbyname()` 托管，解析成功或使用自定义 `ntp_ip` 时向 `sntp.c` 槽位 `0/1` 均填入目标 IP 后调用 `sntp_init()`（每 `1 h` 重校，规避 `sntp_current_server` 残留与在途 DNS 悬空定时器）；`lwipopts.h` `USER CODE` 定义 `LWIP_NOASSERT` 并挂载 `SNTP_SET_SYSTEM_TIME(sec) -> AppNet_OnSntpTime(sec)`，在 `tcpip_thread` 仅做原子投递，由 `NetTask` 消费后调 `Bsp_RtcSetUnixTime(sec + 8U * 3600U)` 并标记 `sntp_synced = 1`。对外提供 `AppNet_RequestSntpSync()`、`AppNet_RequestReconfig()`、`AppNet_GetStatus()`。每次 `select(200ms)` 返回后打卡 `HB_BIT_NET`（M5 接入 IWDG）。
 
 ### 6.7 `app_logger`（`LogTask`：TF 卡热插拔与 CSV 即时落盘）
 
@@ -652,6 +660,10 @@ stateDiagram-v2
 | `help` | 打印全部命令与用法说明 |
 | `status` | 调 `AppData_GetSnapshot(&s)` 打印温湿度、模式、阈值、目标/实测转速、故障位、`IP`、`RTC` 及复位原因 |
 | `bus` | 读取并打印 CAN1/CAN2 硬件寄存器（`ESR`/`MSR`/`TSR`/收发中断计数）与 RS-485 底层统计/原始接收字节（M3 诊断辅助） |
+| `net [status]` | 打印 ETH PHY/MAC 缓存寄存器、IPv4/Mask/GW/DNS、Modbus TCP 统计与 SNTP 状态（M4 诊断辅助） |
+| `net mode static\|dhcp` | 切换静态 IP / DHCP 模式，立即重载网卡配置并触发 2 s 防抖落盘（M4 配置辅助） |
+| `net ip <ip> <mask> <gw>` | 更新静态 IPv4/子网掩码/网关，立即生效并触发 2 s 防抖落盘（M4 配置辅助） |
+| `net ntp <ip\|auto>` | 设置自定义局域网 NTP 服务器 IP 或切换回公网域名池（`auto`），立即重启 SNTP（M4 配置辅助） |
 | `fault stall on\|off` | 置位/清除 `SIM_INJ_STALL`（通过 `AppFanSim_SetInjectMask()`） |
 | `fault timeout on\|off` | 置位/清除 `SIM_INJ_TIMEOUT` |
 | `fault offline on\|off` | 置位/清除 `SIM_INJ_OFFLINE` |
@@ -711,5 +723,5 @@ stateDiagram-v2
 | **M1** | CubeMX 生成基础工程 + `bsp_sys` + `bsp_uart_cli` + `app_cli` + `app_monitor`（暂不启 IWDG）                           | CMake 编译通过、LED2 1 Hz 闪烁、USART1 串口 `help`/`status` 正常收发、上电正确打印复位原因                                                |
 | **M2** | `bsp_st7789` + `bsp_xpt2046` + `bsp_flash` + `app_cfg` + LVGL v9（`.ccmram` 48 KB 堆）+ `app_hmi` / `ui_*` | 横屏 `320×240` 三页面切换流畅、DMA 异步刷屏无花屏、背光 PWM 可调、4 点校准与阈值/背光生效并能掉电保存至 Sector 11 |
 | **M3** | `bsp_rs485` + `app_modbus_rtu` + `SensorTask` + `bsp_can` + `app_can_proto` + `ControlTask` + `FanSimTask` | 真实读取 KTH2-R 温湿度、升温/降温验证 `30/27 °C` 自动滞回线性调速、拔传感器验证 `1500 RPM` 安全降级、CLI 触发/清除三类 CAN 故障界面精准区分                      |
-| **M4** | `bsp_eth` + CubeMX LwIP + `app_modbus_tcp` + `NetTask`（含 SNTP）                                             | `ping 192.168.1.100` 稳定不丢包、Modbus Poll 读写寄存器正常（自动模式写 `0x0101` 返回 `0x04`）、联网自动 SNTP 校时、断电重启 RTC 继续走时              |
+| **M4** | `bsp_eth` + CubeMX LwIP + `app_modbus_tcp` + `NetTask`（含 SNTP）                                             | `ping 192.168.31.100` 稳定不丢包、网线热插拔自动恢复、Modbus TCP 读写与异常码合规（自动模式写 `0x0101` 返回 `0x04`）、联网自动 SNTP 校时、断电重启 RTC 继续走时              |
 | **M5** | `bsp_sdcard` + CubeMX FatFs + `LogTask` + `app_cfg` + 开启 IWDG + `app_ota`/`app_pm` 桩                       | TF 卡生成按日 CSV 且拔卡不死机、保存阈值/校准不断联不复位、`wdt hang control` 约 `4 s` 硬件复位并准确上报 `IWDG (CTRL)`，对照 SRS `AT-01`~`AT-10` 全部通过 |
