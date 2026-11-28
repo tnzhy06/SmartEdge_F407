@@ -303,7 +303,7 @@ void UiDiag_Create(lv_obj_t *parent)
   lv_obj_set_style_text_font(s_lbl_ip, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_lbl_ip, lv_color_hex(UI_COLOR_TEMP_CYAN), 0);
   lv_obj_set_pos(s_lbl_ip, 0, 68);
-  lv_label_set_text(s_lbl_ip, "IP: 192.168.1.100");
+  lv_label_set_text(s_lbl_ip, "IP: 0.0.0.0");
 
   s_lbl_net = lv_label_create(left_card);
   lv_obj_set_style_text_font(s_lbl_net, &lv_font_montserrat_12, 0);

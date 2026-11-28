@@ -31,6 +31,7 @@
 #include "app_control.h"
 #include "app_fansim.h"
 #include "app_sensor.h"
+#include "app_net.h"
 #include "bsp_can.h"
 #include "bsp_uart_cli.h"
 /* USER CODE END Includes */
@@ -96,6 +97,13 @@ const osThreadAttr_t SensorTask_attributes = {
   .stack_size = 384 * 4,
   .priority = (osPriority_t) osPriorityNormal2,
 };
+/* Definitions for NetTask */
+osThreadId_t NetTaskHandle;
+const osThreadAttr_t NetTask_attributes = {
+  .name = "NetTask",
+  .stack_size = 1024 * 4,
+  .priority = (osPriority_t) osPriorityNormal1,
+};
 /* Definitions for can1RxQueue */
 osMessageQueueId_t can1RxQueueHandle;
 const osMessageQueueAttr_t can1RxQueue_attributes = {
@@ -128,7 +136,9 @@ void StartHmiTask(void *argument);
 void StartControlTask(void *argument);
 void StartFanSimTask(void *argument);
 void StartSensorTask(void *argument);
+void StartNetTask(void *argument);
 
+extern void MX_LWIP_Init(void);
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
 /* Hook prototypes */
@@ -221,6 +231,9 @@ void MX_FREERTOS_Init(void) {
   /* creation of SensorTask */
   SensorTaskHandle = osThreadNew(StartSensorTask, NULL, &SensorTask_attributes);
 
+  /* creation of NetTask */
+  NetTaskHandle = osThreadNew(StartNetTask, NULL, &NetTask_attributes);
+
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
   /* USER CODE END RTOS_THREADS */
@@ -240,6 +253,8 @@ void MX_FREERTOS_Init(void) {
 /* USER CODE END Header_StartDefaultTask */
 void StartDefaultTask(void *argument)
 {
+  /* init code for LWIP */
+  MX_LWIP_Init();
   /* USER CODE BEGIN StartDefaultTask */
   (void)argument;
   App_MonitorTask();
@@ -319,6 +334,21 @@ void StartSensorTask(void *argument)
   (void)argument;
   App_SensorTask();
   /* USER CODE END StartSensorTask */
+}
+
+/* USER CODE BEGIN Header_StartNetTask */
+/**
+* @brief Function implementing the NetTask thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartNetTask */
+void StartNetTask(void *argument)
+{
+  /* USER CODE BEGIN StartNetTask */
+  (void)argument;
+  App_NetTask();
+  /* USER CODE END StartNetTask */
 }
 
 /* Private application code --------------------------------------------------*/

@@ -127,6 +127,10 @@ static uint8_t ValidateConfig(const AppConfig_t *cfg)
   {
     return 0U;
   }
+  if ((cfg->static_ip == 0UL) || (cfg->static_ip == 0xFFFFFFFFUL) || (cfg->static_mask == 0UL))
+  {
+    return 0U;
+  }
 
   /* 校验触摸仿射浮点系数为有限实数（排除 NaN / Inf） */
   for (uint8_t i = 0U; i < 6U; i++)
@@ -249,10 +253,10 @@ void AppCfg_LoadDefault(AppConfig_t *cfg)
   cfg->manual_rpm_def = 1500U;
   cfg->backlight_pct = 80U;
   cfg->rs485_slave_id = 0x01U;
-  /* 默认网络字节序 IP：192.168.1.100 / 255.255.255.0 / 192.168.1.1 */
-  cfg->static_ip = 0x6401A8C0UL;
-  cfg->static_mask = 0x00FFFFFFUL;
-  cfg->static_gw = 0x0101A8C0UL;
+  /* 默认网络字节序 IP：192.168.31.100 / 255.255.255.0 / 192.168.31.1 */
+  cfg->static_ip = APP_CFG_DEFAULT_STATIC_IP;
+  cfg->static_mask = APP_CFG_DEFAULT_STATIC_MASK;
+  cfg->static_gw = APP_CFG_DEFAULT_STATIC_GW;
   cfg->ntp_ip = 0UL;
   Bsp_TouchGetDefaultCal(cfg->touch_cal);
   cfg->crc32 = CalcCrc32((const uint8_t *)cfg, (uint32_t)offsetof(AppConfig_t, crc32));
@@ -330,6 +334,48 @@ void AppCfg_UpdateTouchCal(const float cal[6])
   LockCfg();
   memcpy(s_cfg.touch_cal, cal, sizeof(s_cfg.touch_cal));
   s_cfg.flags |= APP_CFG_FLAG_TOUCH_CAL;
+  s_dirty = 1U;
+  s_dirty_tick = HAL_GetTick();
+  UnlockCfg();
+}
+
+void AppCfg_SetNetMode(uint8_t use_dhcp)
+{
+  LockCfg();
+  if (use_dhcp != 0U)
+  {
+    s_cfg.flags |= APP_CFG_FLAG_DHCP;
+  }
+  else
+  {
+    s_cfg.flags = (uint16_t)(s_cfg.flags & (uint16_t)(~APP_CFG_FLAG_DHCP));
+  }
+  s_dirty = 1U;
+  s_dirty_tick = HAL_GetTick();
+  UnlockCfg();
+}
+
+AppErr_t AppCfg_SetStaticNet(uint32_t ip, uint32_t mask, uint32_t gw)
+{
+  if ((ip == 0UL) || (ip == 0xFFFFFFFFUL) || (mask == 0UL))
+  {
+    return APP_ERR_PARAM;
+  }
+
+  LockCfg();
+  s_cfg.static_ip = ip;
+  s_cfg.static_mask = mask;
+  s_cfg.static_gw = gw;
+  s_dirty = 1U;
+  s_dirty_tick = HAL_GetTick();
+  UnlockCfg();
+  return APP_OK;
+}
+
+void AppCfg_SetNtpIp(uint32_t ntp_ip)
+{
+  LockCfg();
+  s_cfg.ntp_ip = ntp_ip;
   s_dirty = 1U;
   s_dirty_tick = HAL_GetTick();
   UnlockCfg();

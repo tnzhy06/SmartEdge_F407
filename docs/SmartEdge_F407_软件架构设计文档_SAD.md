@@ -5,12 +5,12 @@
 | 项目 | 内容 |
 | --- | --- |
 | **文档编号** | `SE-F407-SAD-001` |
-| **文档版本** | `V2.2` |
-| **文档状态** | 基线发布（Baseline） |
+| **文档版本** | `V2.3` |
+| **文档状态** | 基线更新（M4 实测同步） |
 | **项目定位** | 大学生嵌入式综合学习与实战开发项目（简洁清晰、零过度设计、直接贴合 STM32CubeMX 工程落地） |
 | **工程根目录** | `D:\SmartEdge_F407`（直接作为 STM32CubeMX 工程根目录，所有文件延续 CubeMX 风格） |
 | **关联文档** | [SmartEdge_F407 软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001`）<br>[SmartEdge_F407 硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001`）<br>[SmartEdge_F407 软件详细设计文档（SDD）](./SmartEdge_F407_软件详细设计文档_SDD.md)（`SE-F407-SDD-001`） |
-| **编制日期** | 2026-11-28 |
+| **编制日期** | 2026-11-29 |
 
 ### 修订记录
 
@@ -20,6 +20,7 @@
 | `V2.0` | 2026-11-25 | 调整为务实精简的 CubeMX 原生工程架构：根目录直接为 CubeMX CMake 工程，FreeRTOS/LwIP/FatFs 全由 CubeMX 生成，沿用默认 `.ld` 链接脚本与 `Inc/Src` 目录风格，精简任务通信、配置存储（Sector 11 单结构体）、TF 日志与低功耗预留实现复杂度。 |
 | `V2.1` | 2026-11-27 | 根据 M2 实测（LVGL v9.6.0 渲染栈深与内存占用）将 `HmiTask` 栈扩容至 `1536 Words (6144 B)`、`defaultTask` 栈扩容至 `384 Words (1536 B)`（总堆保持 `36864 B`），并将 `.ccmram` 中 LVGL 内部内存池由 `32 KB` 扩容至 `48 KB`。 |
 | `V2.2` | 2026-11-28 | 同步 M3 阶段 `AppState_t` 新增 `can_online` 在线标志字段，准确反映 CAN2 心跳在线状态。 |
+| `V2.3` | 2026-11-29 | 同步 M4 阶段实测落地细节：默认静态网段适配实际局域网 `192.168.31.100/24`（网关 `192.168.31.1`）；记录 CubeMX FW_F4 V1.28.3 新版 HAL ETH + LwIP 2.1.2 实测内存裁剪（`MEM_SIZE=8192`、`PBUF_POOL_SIZE=11`、`TCPIP_THREAD_STACKSIZE=2560 B`、`INTERFACE_THREAD_STACK_SIZE=1400 B`、取消无锁 `EthLink` 线程由 `NetTask` 接管）、静态 IP 自动补配 DNS 与 SNTP `1 h` 重校周期。 |
 
 ---
 
@@ -42,7 +43,7 @@
 | 2 | **中间件与协议** | CubeMX 自动生成 **FreeRTOS (CMSIS-RTOS v2)**、**LwIP (BSD Socket)**、**FatFs**；Modbus RTU 主站与 Modbus TCP 从站采用**自研轻量 C 模块** |
 | 3 | **RAM 内存策略** | 直接沿用 CubeMX 默认 `.ld`（`128 KB` 主 RAM + `64 KB` CCMRAM）：仅把 **LVGL v9 内部内存池（48 KB）和趋势数组**放 `.ccmram`，其余 FreeRTOS 堆、LwIP、FatFs、ETH 与刷屏缓冲全部留默认 `128 KB` 主 RAM |
 | 4 | **任务创建与通信** | 全部业务任务、互斥锁、队列均在 **CubeMX FreeRTOS 界面配置生成**（`Core/Src/freertos.c`），任务入口调用 `App/Src/` 业务函数；数据共享采用 **全局结构体 `g_sys` + 1 把 `sysMutex` + 带校验的短锁读写函数**，省去复杂 RPC 命令信号量 |
-| 5 | **自动调速与协议** | 自动滞回 + **温差线性调速**（`T_start` 起 `1200–3000 RPM`，滞回维持 `1000 RPM`，失效安全降级 `1500 RPM`）；CAN 4 帧标准协议（`0x101/0x201/0x202/0x701` @ `500 kbps`）；Modbus TCP 端口 `502`，默认静态 IP（`192.168.1.100`，支持切 DHCP），自动模式拒写手动启停返回异常码 `0x04` |
+| 5 | **自动调速与协议** | 自动滞回 + **温差线性调速**（`T_start` 起 `1200–3000 RPM`，滞回维持 `1000 RPM`，失效安全降级 `1500 RPM`）；CAN 4 帧标准协议（`0x101/0x201/0x202/0x701` @ `500 kbps`）；Modbus TCP 端口 `502`，默认静态 IP（`192.168.31.100/24`，网关 `192.168.31.1`，支持 CLI 改网段与切 DHCP），自动模式拒写手动启停返回异常码 `0x04` |
 | 6 | **本地触控 HMI** | 横屏 **`320 × 240`** + **纯英文界面**（仅启用 LVGL 内置 `Montserrat` 字体，不引入外部/中文字库）+ 主 RAM 双部分刷屏缓冲（`2 × 12.5 KB = 25 KB`）走 SPI2 DMA 异步刷新 + XPT2046 4 点校准 |
 | 7 | **配置保存与 OTA 预留** | **单工程直烧 `0x0800_0000`**；掉电配置保存在片内 Flash 最后一扇区 **`Sector 11 (0x080E_0000)`**（单结构体 + Magic + CRC32，2 s 防抖，擦前喂狗）；IAP/OTA 通过分区宏、`VTOR` 注释及 `App_OtaRequestUpgrade()` 入口桩预留 |
 | 8 | **日志、看门狗与低功耗** | TF 卡采用异步队列（16 条）+ 按日 CSV + 即时 `f_sync()` + `PD3` 热插拔容错（不做复杂自动删旧）；`defaultTask` 兼作 IWDG 监督（5 核心任务心跳位图 + `RTC_BKP_DR3` 记录卡死任务）；低功耗提供简洁的 `App_PmSuspend/Resume/Wakeup` 固定接口桩 |
@@ -179,7 +180,7 @@ D:\SmartEdge_F407\
 | `LogTask` | `osPriorityBelowNormal` | `768` (`3072 B`) | `StartLogTask` → `App_LogTask()` | `PD3` 热插拔、FatFs 按日写 CSV 并立即 `f_sync()` | 不监督（防卡死拖垮） |
 | `CliTask` | `osPriorityLow` | `512` (`2048 B`) | `StartCliTask` → `App_CliTask()` | USART1 调试命令解析、故障与任务卡死注入 | 不监督 |
 
-*(注：LwIP 初始化时还会自动创建 `tcpip_thread` [约 4 KB 栈] 和 `EthIf` 接收线程 [约 1.4 KB 栈]，系统实际共运行 10 个线程。)*
+*(注：LwIP 初始化时还会自动创建 `tcpip_thread` [`2560 B` 栈，优先级 `32 = osPriorityAboveNormal`] 和 `EthIf` 接收线程 [`1400 B` 栈]，取消 CubeMX 默认的无锁 `EthLink` 线程而由 `NetTask` 统一管理链路轮询，系统满配共运行 10 个线程；M4 实测 FreeRTOS 堆剩余约 `11.4 KB`。)*
 
 #### 同步与通信对象清单（CubeMX GUI 创建）
 
@@ -197,9 +198,9 @@ D:\SmartEdge_F407\
 
 | 存储区域 | 总容量 | 预估占用 | 剩余裕量 | 分配说明 |
 | --- | :---: | :---: | :---: | --- |
-| **主 RAM** (`0x2000_0000`) | `128 KB` | `~100 KB` | **`~28 KB` (22%)** | FreeRTOS `ucHeap` (`36 KB`) + CubeMX LwIP ETH 描述符与缓冲 (`~13 KB`) + LwIP 堆与 PBUF (`~14 KB`) + **LVGL SPI2 DMA 双部分刷屏缓冲** (`2 × 320×20×2 B = 25 KB`) + FatFs/USART 缓冲与 `.data`/`.bss` (`~12 KB`) |
+| **主 RAM** (`0x2000_0000`) | `128 KB` | `111.8 KB` (M4实测) | **`16.2 KB` (13%)** | FreeRTOS `ucHeap` (`36 KB`) + **LVGL SPI2 DMA 双部分刷屏缓冲** (`2 × 320×20×2 B = 25 KB`) + CubeMX 新版 ETH 零拷贝 `RX_POOL` (`18.4 KB`) + LwIP `MEM_SIZE` (`8 KB`) & `PBUF_POOL` (`11 × ~608 B ≈ 6.5 KB`) + 协议控制块/DMA/栈与 `.data`/`.bss` (`~17.9 KB`)，为 M5 FatFs 留足裕量 |
 | **CCMRAM** (`0x1000_0000`) | `64 KB` | `~49 KB` | **`~15 KB` (23%)** | 仅放两处纯 CPU 数据（加 `__attribute__((section(".ccmram")))`）：<br>1. LVGL v9 动态内存池 `g_lvgl_mem[48 * 1024]`（`48 KB`，通过 `LV_MEM_POOL_ALLOC` 绑定）<br>2. 历史趋势环形数组（`120` 点温湿度/转速，`724 B`） |
-| **Flash 代码区** (`0x0800_0000` 起) | `896 KB` (Sector 0–10) | `~190–230 KB` | **`> 660 KB`** | 应用程序全部代码 + LVGL 内置英文字体（`Montserrat` 12/14/16/24），不引入外部字库，与末尾 Sector 11 距离极远 |
+| **Flash 代码区** (`0x0800_0000` 起) | `896 KB` (Sector 0–10) | `~467 KB` (Debug实测) | **`> 420 KB`** | 应用程序全部代码 + LwIP + LVGL 内置英文字体（`Montserrat` 12/14/16/24），不引入外部字库，与末尾 Sector 11 距离充裕（Release `-Os` 体积更小） |
 | **Flash 配置区** (`Sector 11`, `0x080E_0000`) | `128 KB` | `128 B` 有效结构体 | 独立扇区 | 存放 `AppConfig_t` 掉电参数（阈值、触摸校准、网络配置、背光） |
 
 > **核心防坑说明**：STM32F407 的 `CCMRAM` 无法被 DMA 访问。采用上述策略后，**所有任务栈、FatFs、LwIP、ETH、SPI2 刷屏缓冲、USART 缓冲全在默认 128 KB 主 RAM 中**，只有 LVGL 内部对象堆与趋势数组在 `.ccmram`，从根源杜绝 DMA 访问 CCMRAM 报错。
@@ -331,12 +332,12 @@ sequenceDiagram
 
 ### 5.4 以太网、Modbus TCP 与 SNTP 模块（`NetTask` + `app_modbus_tcp` + `bsp_eth`）
 
-- **硬件避坑初始化**：`Bsp_SysEarlyInit()` 先将 `PA4` 设为输出高电平隔离选贴 SPI Flash；CubeMX 生成的 `ethernetif.c` 中 PHY 地址配置为 `1`，并通过 MDIO 写 `BMCR = 0x8000` 执行 LAN8720 软复位。
+- **硬件避坑初始化**：`Bsp_SysEarlyInit()` 先将 `PA4` 设为输出高电平隔离选贴 SPI Flash；CubeMX FW_F4 V1.28.3 使用 `LAN8742` 组件兼容驱动 `LAN8720A`，在 `ethernetif.c` 的 `USER CODE PHY_PRE_CONFIG` 检查 `hal_eth_init_status == HAL_OK` 并调用 `Bsp_EthPhySoftReset()` 通过 MDIO 写 `BMCR = 0x8000` 执行软复位并重启自协商（若模块未接或 `PA1` 50 MHz 缺失则安全降级返回，绕开 `Error_Handler()` 死机与 `LAN8742` 幽灵地址误匹配）。同时在 `USER CODE` 将 `INTERFACE_THREAD_STACK_SIZE` 修正为 `1400 B`（防 CMSIS-RTOS v2 字节单位栈溢出），取消默认无锁 `EthLink` 线程，统一由 `NetTask` 在 `LOCK_TCPIP_CORE()` 保护下管理链路热插拔与 MAC 启停（按新版 HAL `HAL_ETH_STATE_STARTED` 切换，并校验真实 PHY `ID1` 防 MDIO 断线误报）。
 - **单任务 BSD Socket `select()` 服务**：
-  - 监听 TCP 端口 `502`，维护最多 `3` 个客户端 Socket 数组，空闲超过 `60 s` 自动关闭防僵尸连接；`select()` 超时设为 `200 ms`，醒来后顺便做 PHY Link 热插拔检测、触发 SNTP 校时及上报看门狗心跳。
-  - IP 模式默认静态 IP（`192.168.1.100 / 255.255.255.0 / 192.168.1.1`），可在配置项切换为 DHCP。
-  - **Modbus TCP 寄存器映射**：完全遵循 `SE-F407-SRS-001` 第 4.4 节（`0x0000–0x000B` 只读状态，支持 `0x04`/`0x03`；`0x0100–0x0105` 控制与参数，支持 `0x03`/`0x06`/`0x10`）。读请求直接取 `AppData_GetSnapshot()`；写请求调用 `AppCtrl_SetXxx()`，非法地址回 `0x02`、越界回 `0x03`、自动模式写手动启停（`0x0101`）回 `0x04`。
-- **SNTP 校时**：开启 CubeMX LwIP 中的 SNTP（或直接加入 `lwip/apps/sntp.c`），检测到 Link Up 后请求 NTP 服务器，在回调 `sntp_set_system_time(sec)` 中加 `+8 * 3600` 写入硬件 RTC 并写 `RTC_BKP_DR0 = 0x32F2A55A`；此后每 `6 小时` 自动重校一次，并支持 CLI 手动触发。
+  - 监听 TCP 端口 `502`（启用 `SO_REUSEADDR`、`TCP_NODELAY` 与 `300 ms` 收发超时兼顾 M5 看门狗），维护最多 `3` 个客户端 Socket 数组，空闲超过 `60 s` 自动关闭防僵尸连接；`select()` 超时设为 `200 ms`，醒来后顺便做 PHY Link 热插拔/速率切换检测、推进 SNTP 状态机与同步状态快照。
+  - IP 模式默认静态 IP（`192.168.31.100 / 255.255.255.0 / 192.168.31.1`，并自动将默认网关与 `223.5.5.5` 配置为主备 DNS），支持通过 CLI `net mode/ip/ntp` 实时切换 DHCP 或修改网段并自动落盘 Sector 11。
+  - **Modbus TCP 寄存器映射**：完全遵循 `SE-F407-SRS-001` 第 4.4 节（`0x0000–0x000B` 只读状态，支持 `0x04`/`0x03`；`0x0100–0x0105` 控制与参数，支持 `0x03`/`0x06`/`0x10`）。读请求直接取 `AppData_GetSnapshot()`；写请求统一经单锁原子接口 `AppCtrl_ApplyBatch()` 提交（零 TOCTOU 与半写入），非法地址回 `0x02`、越界回 `0x03`、自动模式写手动启停（`0x0101`）回 `0x04`。
+- **SNTP 校时**：开启 CubeMX LwIP 内置 `LWIP_SNTP`（`SNTP_MAX_SERVERS = 2`，`lwipopts.h` `USER CODE` 定义 `LWIP_NOASSERT` 并挂载 `AppNet_OnSntpTime()`）。公网域名解析由 `NetTask` 经带代际号保护的 `dns_gethostbyname()` 托管并双槽调用 `sntp_setserver()` 仅传 IP，彻底消除 LwIP `sntp_current_server` 残留与 `sntp_stop()` 在途 DNS 悬空定时器隐患；回调在 `tcpip_thread` 中仅做原子投递，由 `NetTask` 加 `+8 * 3600` 调用 `Bsp_RtcSetUnixTime()` 写入硬件 RTC 与 `RTC_BKP_DR0` 魔数；此后按 LwIP 默认 **`1 小时`（`3600000 ms`）** 自动重校，并支持 CLI `sntp sync` 立即手动触发。
 
 ### 5.5 Flash 配置存储与 TF 卡日志模块（`app_cfg` + `LogTask` + `bsp_sdcard`）
 
