@@ -21,6 +21,7 @@
 #include "cmsis_os.h"
 #include "can.h"
 #include "dma.h"
+#include "lwip.h"
 #include "rtc.h"
 #include "spi.h"
 #include "tim.h"
