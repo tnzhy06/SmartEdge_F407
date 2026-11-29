@@ -11,6 +11,7 @@
 #include "app_fansim.h"
 #include "app_can_proto.h"
 #include "app_data.h"
+#include "app_monitor.h"
 #include "bsp_can.h"
 #include "cmsis_os.h"
 #include <stddef.h>
@@ -126,6 +127,10 @@ void App_FanSimTask(void)
     uint32_t elapsed = now - last_step_tick;
     uint32_t wait_ms = (elapsed < FANSIM_STEP_MS) ? (FANSIM_STEP_MS - elapsed) : 0U;
     uint8_t inj = __atomic_load_n(&s_inject_mask, __ATOMIC_ACQUIRE);
+
+    /* 上报 IWDG 任务心跳并检查 CLI 卡死注入测试 */
+    AppMonitor_CheckHang(HB_BIT_FANSIM);
+    AppMonitor_FeedBit(HB_BIT_FANSIM);
 
     /* 1. 阻塞等待 0x101 控制帧（超时补齐至 100 ms 节拍），收到命令立即回复 0x201 */
     if ((can2RxQueueHandle != NULL) &&

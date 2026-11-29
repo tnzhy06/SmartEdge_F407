@@ -10,6 +10,7 @@
 #include "app_hmi.h"
 #include "app_cfg.h"
 #include "app_data.h"
+#include "app_monitor.h"
 #include "app_ui.h"
 #include "bsp_st7789.h"
 #include "bsp_uart_cli.h"
@@ -268,6 +269,10 @@ void App_HmiTask(void)
   for (;;)
   {
     uint32_t now = osKernelGetTickCount();
+
+    /* 上报 IWDG 任务心跳并检查 CLI 卡死注入测试 */
+    AppMonitor_CheckHang(HB_BIT_HMI);
+    AppMonitor_FeedBit(HB_BIT_HMI);
 
     /* 响应来自串口 CLI "touch cal" 的跨任务校准请求 */
     if (__atomic_exchange_n(&s_cal_req, 0U, __ATOMIC_ACQ_REL) != 0U)

@@ -10,6 +10,7 @@
 #define APP_NET_H
 
 #include <stdint.h>
+#include "app_err.h"
 #include "bsp_eth.h"
 
 /** @brief Modbus TCP 监听端口（标准 502 端口） */
@@ -70,5 +71,18 @@ void AppNet_RequestReconfig(void);
  * @param[out] out 输出状态结构体指针（非空）
  */
 void AppNet_GetStatus(AppNetStatus_t *out);
+
+/**
+ * @brief  请求 NetTask 安全关闭客户端/SNTP、同步 Link Down 并停机 ETH MAC（供低功耗挂起调用）
+ * @param[in] timeout_ms 等待 NetTask 进入挂起态的超时时间（单位：ms）
+ * @return AppErr_t APP_OK 已安全挂起；APP_ERR_TIMEOUT 超时（自动回滚挂起请求）
+ * @note   保证所有 LwIP / ETH MAC 启停均在 NetTask + LOCK_TCPIP_CORE() 内单线程完成
+ */
+AppErr_t AppNet_Suspend(uint32_t timeout_ms);
+
+/**
+ * @brief  解除 NetTask 低功耗挂起态，恢复链路轮询与自动重连
+ */
+void AppNet_Resume(void);
 
 #endif /* APP_NET_H */

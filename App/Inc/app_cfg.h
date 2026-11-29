@@ -137,11 +137,18 @@ void AppCfg_MarkDirty(void);
 AppErr_t AppCfg_PollSave(void);
 
 /**
- * @brief  立即将当前配置刷盘至 Sector 11（供 CLI cfg save / cfg reset 或后续 OTA 升级前调用）
+ * @brief  立即将当前配置刷盘至 Sector 11（供 CLI cfg save / cfg reset 调用）
  * @return AppErr_t APP_OK 保存成功；APP_ERR_BUSY 等待前次写盘超时；APP_ERR_IO Flash 写入失败
  * @note   若当前已有并发写盘在进行，最多等待 2500 ms 让出调度后再执行刷盘
  */
 AppErr_t AppCfg_FlushNow(void);
+
+/**
+ * @brief  若存在未落盘的配置脏标记，则忽略 2 s 防抖立即刷入 Sector 11（供 OTA 复位前调用）
+ * @return AppErr_t APP_OK 无需保存或落盘成功；APP_ERR_BUSY 等待写盘超时；APP_ERR_IO Flash 写入失败
+ * @note   当配置本就干净时不触发无意义的 128 KB Sector 11 擦除，延长 Flash 寿命并避免无谓阻塞
+ */
+AppErr_t AppCfg_FlushIfDirty(void);
 
 /**
  * @brief  将内存配置缓存与触摸驱动矩阵原子恢复为出厂默认值并置位脏标志（不阻塞擦写 Flash）

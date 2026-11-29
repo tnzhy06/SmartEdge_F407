@@ -32,6 +32,7 @@
 #include "app_fansim.h"
 #include "app_sensor.h"
 #include "app_net.h"
+#include "app_logger.h"
 #include "bsp_can.h"
 #include "bsp_uart_cli.h"
 /* USER CODE END Includes */
@@ -104,6 +105,13 @@ const osThreadAttr_t NetTask_attributes = {
   .stack_size = 1024 * 4,
   .priority = (osPriority_t) osPriorityNormal1,
 };
+/* Definitions for LogTask */
+osThreadId_t LogTaskHandle;
+const osThreadAttr_t LogTask_attributes = {
+  .name = "LogTask",
+  .stack_size = 768 * 4,
+  .priority = (osPriority_t) osPriorityBelowNormal,
+};
 /* Definitions for can1RxQueue */
 osMessageQueueId_t can1RxQueueHandle;
 const osMessageQueueAttr_t can1RxQueue_attributes = {
@@ -113,6 +121,11 @@ const osMessageQueueAttr_t can1RxQueue_attributes = {
 osMessageQueueId_t can2RxQueueHandle;
 const osMessageQueueAttr_t can2RxQueue_attributes = {
   .name = "can2RxQueue"
+};
+/* Definitions for logQueue */
+osMessageQueueId_t logQueueHandle;
+const osMessageQueueAttr_t logQueue_attributes = {
+  .name = "logQueue"
 };
 /* Definitions for sysMutex */
 osMutexId_t sysMutexHandle;
@@ -137,6 +150,7 @@ void StartControlTask(void *argument);
 void StartFanSimTask(void *argument);
 void StartSensorTask(void *argument);
 void StartNetTask(void *argument);
+void StartLogTask(void *argument);
 
 extern void MX_LWIP_Init(void);
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
@@ -208,6 +222,9 @@ void MX_FREERTOS_Init(void) {
   /* creation of can2RxQueue */
   can2RxQueueHandle = osMessageQueueNew (8, sizeof(CanFrame_t), &can2RxQueue_attributes);
 
+  /* creation of logQueue */
+  logQueueHandle = osMessageQueueNew (16, 48, &logQueue_attributes);
+
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
   /* USER CODE END RTOS_QUEUES */
@@ -233,6 +250,9 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of NetTask */
   NetTaskHandle = osThreadNew(StartNetTask, NULL, &NetTask_attributes);
+
+  /* creation of LogTask */
+  LogTaskHandle = osThreadNew(StartLogTask, NULL, &LogTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -349,6 +369,21 @@ void StartNetTask(void *argument)
   (void)argument;
   App_NetTask();
   /* USER CODE END StartNetTask */
+}
+
+/* USER CODE BEGIN Header_StartLogTask */
+/**
+* @brief Function implementing the LogTask thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartLogTask */
+void StartLogTask(void *argument)
+{
+  /* USER CODE BEGIN StartLogTask */
+  (void)argument;
+  App_LogTask();
+  /* USER CODE END StartLogTask */
 }
 
 /* Private application code --------------------------------------------------*/

@@ -5,8 +5,8 @@
 | 项目 | 内容 |
 | --- | --- |
 | **文档编号** | `SE-F407-SAD-001` |
-| **文档版本** | `V2.3` |
-| **文档状态** | 基线更新（M4 实测同步） |
+| **文档版本** | `V2.4` |
+| **文档状态** | 基线定稿（M5 实测同步） |
 | **项目定位** | 大学生嵌入式综合学习与实战开发项目（简洁清晰、零过度设计、直接贴合 STM32CubeMX 工程落地） |
 | **工程根目录** | `D:\SmartEdge_F407`（直接作为 STM32CubeMX 工程根目录，所有文件延续 CubeMX 风格） |
 | **关联文档** | [SmartEdge_F407 软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001`）<br>[SmartEdge_F407 硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001`）<br>[SmartEdge_F407 软件详细设计文档（SDD）](./SmartEdge_F407_软件详细设计文档_SDD.md)（`SE-F407-SDD-001`） |
@@ -21,6 +21,7 @@
 | `V2.1` | 2026-11-27 | 根据 M2 实测（LVGL v9.6.0 渲染栈深与内存占用）将 `HmiTask` 栈扩容至 `1536 Words (6144 B)`、`defaultTask` 栈扩容至 `384 Words (1536 B)`（总堆保持 `36864 B`），并将 `.ccmram` 中 LVGL 内部内存池由 `32 KB` 扩容至 `48 KB`。 |
 | `V2.2` | 2026-11-28 | 同步 M3 阶段 `AppState_t` 新增 `can_online` 在线标志字段，准确反映 CAN2 心跳在线状态。 |
 | `V2.3` | 2026-11-29 | 同步 M4 阶段实测落地细节：默认静态网段适配实际局域网 `192.168.31.100/24`（网关 `192.168.31.1`）；记录 CubeMX FW_F4 V1.28.3 新版 HAL ETH + LwIP 2.1.2 实测内存裁剪（`MEM_SIZE=8192`、`PBUF_POOL_SIZE=11`、`TCPIP_THREAD_STACKSIZE=2560 B`、`INTERFACE_THREAD_STACK_SIZE=1400 B`、取消无锁 `EthLink` 线程由 `NetTask` 接管）、静态 IP 自动补配 DNS 与 SNTP `1 h` 重校周期。 |
+| `V2.4` | 2026-11-29 | 同步 M5 阶段实测落地细节：独立拆分 `bsp_wdt.h/.c`；在 `bsp_sdcard.c` 实现零竞态 RTOS SDIO DMA 块驱动（`s_sd_rtos_drv` + `osThreadFlagsWait` + `stm32f4xx_it.c` ISR 通知），彻底消除 CubeMX 裸机 `sd_diskio` 抢占丢信号与热插拔失效隐患；按二进制 `KiB` 精确更新 M5 内存预算；明确单工程形态下 Modbus `0x01F0` 校验行为与 CLI `ota enter` / `app_pm` 协调机制。 |
 
 ---
 
@@ -121,8 +122,9 @@ D:\SmartEdge_F407\
 │       └── lvgl/                      # ★ 手动放入 LVGL v9 源码与 lv_conf.h
 ├── BSP/                               # ★ 自研板级外设驱动（延续 CubeMX Inc/Src 风格）
 │   ├── Inc/                           # bsp_rs485.h, bsp_can.h, bsp_st7789.h, bsp_xpt2046.h,
-│   │                                  # bsp_eth.h, bsp_sdcard.h, bsp_uart_cli.h, bsp_flash.h, bsp_sys.h
-│   └── Src/                           # 对应 .c 实现（含 HAL DMA/UART/CAN 回调）
+│   │                                  # bsp_eth.h, bsp_sdcard.h, bsp_uart_cli.h, bsp_flash.h,
+│   │                                  # bsp_sys.h, bsp_wdt.h
+│   └── Src/                           # 对应 .c 实现（含 HAL DMA/UART/CAN/SDIO 回调）
 ├── App/                               # ★ 自研业务、轻量协议与 UI（延续 CubeMX Inc/Src 风格）
 │   ├── Inc/                           # app_data.h, app_cfg.h, app_modbus_rtu.h, app_modbus_tcp.h,
 │   │                                  # app_can_proto.h, app_tasks.h, app_ui.h, app_ota.h, app_pm.h
@@ -198,9 +200,9 @@ D:\SmartEdge_F407\
 
 | 存储区域 | 总容量 | 预估占用 | 剩余裕量 | 分配说明 |
 | --- | :---: | :---: | :---: | --- |
-| **主 RAM** (`0x2000_0000`) | `128 KB` | `111.8 KB` (M4实测) | **`16.2 KB` (13%)** | FreeRTOS `ucHeap` (`36 KB`) + **LVGL SPI2 DMA 双部分刷屏缓冲** (`2 × 320×20×2 B = 25 KB`) + CubeMX 新版 ETH 零拷贝 `RX_POOL` (`18.4 KB`) + LwIP `MEM_SIZE` (`8 KB`) & `PBUF_POOL` (`11 × ~608 B ≈ 6.5 KB`) + 协议控制块/DMA/栈与 `.data`/`.bss` (`~17.9 KB`)，为 M5 FatFs 留足裕量 |
-| **CCMRAM** (`0x1000_0000`) | `64 KB` | `~49 KB` | **`~15 KB` (23%)** | 仅放两处纯 CPU 数据（加 `__attribute__((section(".ccmram")))`）：<br>1. LVGL v9 动态内存池 `g_lvgl_mem[48 * 1024]`（`48 KB`，通过 `LV_MEM_POOL_ALLOC` 绑定）<br>2. 历史趋势环形数组（`120` 点温湿度/转速，`724 B`） |
-| **Flash 代码区** (`0x0800_0000` 起) | `896 KB` (Sector 0–10) | `~467 KB` (Debug实测) | **`> 420 KB`** | 应用程序全部代码 + LwIP + LVGL 内置英文字体（`Montserrat` 12/14/16/24），不引入外部字库，与末尾 Sector 11 距离充裕（Release `-Os` 体积更小） |
+| **主 RAM** (`0x2000_0000`) | `128.0 KiB` (`131,072 B`) | `114.4 KiB` (`117,104 B`, M5 Debug 实测；Release `114.3 KiB`) | **`13.6 KiB` (`10.7%`)** | FreeRTOS `ucHeap` (`36.0 KiB`，M5 运行态剩余堆 `7,120 B`) + **LVGL SPI2 DMA 双部分刷屏缓冲** (`25.0 KiB`) + CubeMX 新版 ETH 零拷贝 `RX_POOL` (`18.4 KiB`) + LwIP `MEM_SIZE` (`8.0 KiB`) & `PBUF_POOL` (`~6.5 KiB`) + FatFs (`SDFatFS`/`SDFile`/`s_sd_scratch`) 与其余协议/DMA/静态区 (`~20.5 KiB`) |
+| **CCMRAM** (`0x1000_0000`) | `64.0 KiB` (`65,536 B`) | `48.7 KiB` (`49,880 B`) | **`15.3 KiB` (`23.9%`)** | 仅放两处纯 CPU 数据（加 `__attribute__((section(".ccmram")))`）：<br>1. LVGL v9 动态内存池 `g_lvgl_mem[48 * 1024]`（`48.0 KiB`，通过 `LV_MEM_POOL_ALLOC` 绑定）<br>2. 历史趋势环形数组 `g_trend`（`120` 点温湿度/转速，`724 B`） |
+| **Flash 代码区** (`0x0800_0000` 起) | `896.0 KiB` (Sector 0–10) | `472.9 KiB` Debug / `384.1 KiB` Release | **`> 423 KiB`** | 全量 M1–M5 代码 + LwIP + FatFs + LVGL 内置英文字体（`Montserrat` 12/14/16/24），不引入外部字库，与末尾 Sector 11 距离充裕 |
 | **Flash 配置区** (`Sector 11`, `0x080E_0000`) | `128 KB` | `128 B` 有效结构体 | 独立扇区 | 存放 `AppConfig_t` 掉电参数（阈值、触摸校准、网络配置、背光） |
 
 > **核心防坑说明**：STM32F407 的 `CCMRAM` 无法被 DMA 访问。采用上述策略后，**所有任务栈、FatFs、LwIP、ETH、SPI2 刷屏缓冲、USART 缓冲全在默认 128 KB 主 RAM 中**，只有 LVGL 内部对象堆与趋势数组在 `.ccmram`，从根源杜绝 DMA 访问 CCMRAM 报错。
@@ -349,22 +351,22 @@ sequenceDiagram
 
 #### TF 卡 CSV 日志与热插拔（`App/Src/app_logger.c`）
 
-- 维护简洁三态状态机：`NO_CARD`（未插卡）↔ `READY`（已挂载）↔ `ERR_WAIT`（出错退避 5 s 重试），周期检查 `PD3 == LOW`（去抖 300 ms）实现插拔自动挂载与卸载，任何错误仅置位 `FAULT_TF_ERROR`，绝不阻塞业务任务或触发看门狗。
-- 阻塞读取 `logQueue`（超时 `500 ms`），每条日志按 RTC 日期写入 `/YYYYMMDD.csv`（新文件自动写表头），每次 `f_write()` 后立即 `f_sync()` 防止突然断电丢数据。常规运行每 `10 s` 投递一条快照，启动复位、模式切换与故障触发/恢复时即时投递事件日志。
+- 维护简洁三态 + 挂起状态机：`NO_CARD`（未插卡）↔ `READY`（已挂载）↔ `ERR_WAIT`（出错退避 5 s 重试）+ `SUSPEND`（OTA/低功耗安全排空并单线程卸载），周期检查 `PD3 == LOW`（去抖 `500 ms`）实现插拔自动挂载与卸载；底层由 `bsp_sdcard.c` 自研 RTOS 零竞态块驱动 `s_sd_rtos_drv` 接管 FatFs 读写（`osThreadFlagsWait` 100 ms 分片阻塞 + `Bsp_SdNotifyFromIsr()` / 错误与中止回调 + `FATFS_UnLinkDriver/LinkDriver` + SDIO 脉冲硬复位 + 显式 `BSP_SD_Init()`），彻底消除 CubeMX 裸机 `sd_diskio` 模板的抢占丢信号、CPU 忙等与热插拔失效缺陷。任何错误仅置位 `FAULT_TF_ERROR`，绝不阻塞业务任务或触发看门狗。
+- 阻塞读取 `logQueue`（超时 `100 ms`），挂载时自动创建 `0:/logs` 目录，每条日志按 RTC 日期写入 `0:/logs/YYYYMMDD.csv`（新文件自动写 11 列 CSV 表头），每次 `f_write()` 后立即 `f_sync()` 防止突然断电丢数据。常规运行每 `10 s` 投递一条快照，启动复位、模式切换、故障触发/恢复、配置落盘、SNTP 校时与 OTA 请求时即时投递事件日志。
 
 ### 5.6 看门狗监督、复位原因与 CLI 模块（`defaultTask` + `CliTask` + `bsp_sys`）
 
 #### 5 核心任务心跳位图监督（`App/Src/app_monitor.c`）
 
-- 定义 5 位心跳位图 `ALL_HB_MASK = 0x1F`（`bit0` Control、`bit1` FanSim、`bit2` Sensor、`bit3` Net、`bit4` HMI），5 个核心任务每次主循环打卡将对应位置 1。
-- `defaultTask` 每 **`1000 ms`** 检查一次：
-  - 若 `(g_hb_mask & 0x1F) == 0x1F`：清零 `g_hb_mask`，复位连续异常计数 `miss_cnt = 0`，调用 `HAL_IWDG_Refresh(&hiwdg)`（硬件超时约 `4.0 s`），并翻转板载 LED2 (`PB2`)。
-  - 若有位未打卡且 `++miss_cnt >= 2`（持续 2 秒未响应）：将缺失位图 `missing = (~g_hb_mask) & 0x1F` 写入 **`RTC_BKP_DR3 = 0xA5000000U | missing`**，串口打印告警并**停止喂狗**，硬件 IWDG 约 `4 s` 后自动复位。
+- 定义 5 位心跳位图 `HB_MASK_ALL = 0x1F`（`bit0` Control、`bit1` FanSim、`bit2` Sensor、`bit3` Net、`bit4` HMI），5 个核心任务每次主循环打卡将对应位置 1（`defaultTask` 最多预热 `1.5 s` 等 5 任务就绪后再启封硬件 IWDG，规避冷启动误复位）。
+- `defaultTask` 每 **`1000 ms`** 检查一次（并在擦写 128 KB `Sector 11` 时通过 `AppMonitor_NotifyFlashErase()` 给予 1 周期宽限）：
+  - 若 `(snap_hb & 0x1F) == 0x1F`：复位连续异常计数 `miss_cnt = 0`，调用 `Bsp_WdtRefresh()`（硬件超时约 `4.0 s`）；每 `500 ms` 翻转板载 LED2 (`PB2`)。
+  - 若有位未打卡且 `++miss_cnt >= 2`（持续 2 秒未响应）：将缺失位图 `missing = (~snap_hb) & 0x1F` 写入 **`RTC_BKP_DR3 = 0xA5000000U | missing`**，串口打印告警并进入停喂态，硬件 IWDG 约 `4 s` 后自动复位。
 - **上电溯源（`Bsp_SysEarlyInit`）**：在 `main()` 最开头读取 `RCC->CSR` 解析复位源（`IWDG`/`WWDG`/`NRST`/`POR`/`SFTRST`）后清硬件标志；若为 `IWDG` 且 `RTC_BKP_DR3` 高字节为 `0xA5`，一并读出具体卡死的任务名并清零 `RTC_BKP_DR3`，随后通过串口、诊断页、Modbus 寄存器与 TF 卡启动日志四端展示。
 
 #### 串口 CLI 命令（`App/Src/app_cli.c`）
 
-基于 `USART1 DMA + IDLE` 接收文本行，支持命令：`help`、`status`、`fault stall|timeout|offline on|off`、`fault clear`、`wdt hang control|fansim|sensor|net|hmi|monitor`、`sntp sync`、`ota enter`。
+基于 `USART1 DMA + IDLE` 接收文本行，支持命令：`help`、`status`、`bus`、`net [status|mode|ip|ntp]`、`log [status|test]`、`fault stall|timeout|offline on|off`、`fault clear`、`wdt [status|hang control|fansim|sensor|net|hmi|monitor]`、`sntp sync`、`rtc set`、`bl`、`touch cal`、`cfg save|reset`、`reboot`、`ota enter`。
 
 ---
 
@@ -375,10 +377,10 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     A["上电复位进入 Core/Src/main.c"] --> B["Bsp_SysEarlyInit() [USER CODE Init]\n1. 读取并清除 RCC->CSR 与 RTC_BKP_DR3\n2. 先将 PA4 推挽拉高隔离选贴 SPI Flash"]
-    B --> C["CubeMX 自动外设初始化\nSystemClock(168MHz), GPIO, DMA, RTC(查DR0不清时间),\nSPI2, TIM12, CAN1/2, USART1/2, SDIO, ETH"]
-    C --> D["App_SystemInit() [USER CODE 2]\n1. 初始化 ST7789/XPT2046/CAN滤波器/RS485/CLI\n2. 从 Sector 11 加载配置(失败用默认)\n3. 写入复位原因到 g_sys 并启动 IWDG (~4s)"]
+    B --> C["CubeMX 自动外设初始化\nSystemClock(168MHz), GPIO, DMA, RTC(查DR0不清时间),\nSPI2, TIM12, CAN1/2, USART1/2, SDIO, FATFS, ETH(未自动启IWDG)"]
+    C --> D["App_SystemInit() [USER CODE 2]\n1. 初始化 ST7789/XPT2046/CAN滤波器/RS485\n2. 从 Sector 11 加载配置(失败用默认)\n3. 写入复位原因到 g_sys"]
     D --> E["MX_FREERTOS_Init() -> osKernelStart()\n创建 8 个任务与 Mutex/Queue/Sem，启动调度"]
-    E --> F["NetTask 调用 MX_LWIP_Init() 启动网络\nLogTask 写入首条 BOOT 复位原因日志，系统正常运行"]
+    E --> F["defaultTask 调 MX_LWIP_Init() 并等待5核心任务预热后启封 IWDG(~4s)\nLogTask 挂载 0:/logs 写入首条 BOOT 日志，系统正常运行"]
 ```
 
 *(注：CubeMX 默认把 `MX_LWIP_Init()` 放在 `StartDefaultTask` 中初始化，建议移至 `NetTask` 启动开头执行或保留在 `defaultTask` 首次进入循环前执行，确保 LwIP 在调度器启动后再初始化且不阻塞看门狗启动。)*
@@ -387,12 +389,12 @@ flowchart TD
 
 1. **IAP / OTA 固件升级预留（`App/Inc/app_ota.h`, `App/Src/app_ota.c`）**：
    - 在头文件中清晰定义后续演进的 Flash 分区地址宏（Bootloader `0x0800_0000` 48 KB、App `0x0802_0000` 384 KB、OTA 下载槽 `0x0808_0000` 384 KB、配置区 `0x080E_0000` 128 KB）与 `APP_VTOR_OFFSET` 宏注释。
-   - 提供 `App_OtaRequestUpgrade()` 入口桩（CLI `ota enter` 或 Modbus 寄存器 `0x01F0` 触发）：停止风扇 → 刷盘关闭 TF 日志 → 写入 `RTC_BKP_DR2 = 0x4F544131` 升级请求标志 → `NVIC_SystemReset()`。后续开发 Bootloader 时仅需改链接脚本起始地址并启用 `VTOR` 偏移即可无缝对接。
+   - 提供 `App_OtaRequestUpgrade()` 入口桩与 `AppOta_ConsumeBootFlag()` 开机交接校验：单工程无 Bootloader 形态下，CLI `ota enter` 触发完整升级交接流程（停止风扇 → 脏配置落盘 `AppCfg_FlushIfDirty()` → 投递 `OTA_REQ` 并单线程排空卸载 TF 卡 → 写入 `RTC_BKP_DR2 = 0x4F544131` → `NVIC_SystemReset()`，重启后打印交接横幅并记录 `BOOT_OTA` 日志）；Modbus 寄存器 `0x01F0` 写入魔数 `0xA55A` 时校验打日志并返回异常码 `0x04`（不误触发上位机自测重启）。后续接入 Bootloader 时仅需改链接脚本起始地址并启用 `VTOR` 偏移即可无缝对接。
 2. **低功耗模式预留（`App/Inc/app_pm.h`, `App/Src/app_pm.c`）**：
-   - 直接提供 3 个清晰函数接口，按固定顺序调用各外设 BSP 接口，不做复杂回调框架：
-     - `void App_PmSuspendPeripherals(void)`：关 LCD 背光（`PB14` PWM 置 0）→ 卸载 TF 卡 → 挂起 ETH/RS-485/CAN。
-     - `void App_PmResumePeripherals(void)`：逆序恢复外设与背光。
-     - `void App_PmConfigWakeup(uint32_t rtc_sec)`：预留 `PA0 (SYS_WKUP)` 按键上升沿唤醒与 RTC 定时唤醒配置桩。
+   - 直接提供 3 个清晰函数接口，按固定顺序经任务级协调安全挂起/恢复外设，不做复杂回调框架：
+     - `void App_PmSuspendPeripherals(void)`：关 LCD 背光（`PB14` PWM 置 0）→ `AppLog_SuspendAndFlush(2000)` 排空卸载 TF 卡 → `AppNet_Suspend(1500)` 由 `NetTask` 安全降链停 ETH MAC → 停 CAN1/CAN2 与 RS-485 DMA 并拉低 `PD4`。
+     - `void App_PmResumePeripherals(void)`：逆序恢复 CAN1/CAN2、`AppNet_Resume()`（自动重建链拉起 MAC）、`AppLog_Resume()` 与配置背光。
+     - `AppErr_t App_PmConfigWakeup(uint32_t rtc_sec)`：预留 `PA0 (SYS_WKUP)` 按键上升沿唤醒与 `HAL_RTCEx_SetWakeUpTimer_IT()`（`EXTI22` + `RTC_WKUP_IRQHandler`）定时唤醒配置桩（`rtc_sec == 0` 停用定时唤醒）。
 
 ---
 

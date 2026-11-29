@@ -11,7 +11,9 @@
 #include "app_net.h"
 #include "app_cfg.h"
 #include "app_data.h"
+#include "app_logger.h"
 #include "app_modbus_tcp.h"
+#include "app_monitor.h"
 #include "bsp_eth.h"
 #include "bsp_sys.h"
 #include "bsp_uart_cli.h"
@@ -81,6 +83,8 @@ static volatile uint8_t s_sntp_pending_flag = 0U;
 static volatile uint32_t s_sntp_pending_utc = 0UL;
 static volatile uint8_t s_sntp_sync_req = 0U;
 static volatile uint8_t s_reconfig_req = 0U;
+static volatile uint8_t s_pm_suspend_req = 0U;
+static volatile uint8_t s_pm_suspended = 0U;
 
 /** @brief 代际号保护的异步 DNS 解析结果（彻底隔离断网/重配后的在途过时 DNS 回调） */
 static volatile uint32_t s_dns_gen = 1UL;
@@ -484,6 +488,7 @@ static void ProcessPendingSntp(void)
                     (unsigned int)dt.hour, (unsigned int)dt.min, (unsigned int)dt.sec,
                     (unsigned long)s_sntp_sync_cnt);
     }
+    AppLog_PostEvent(LOG_EVT_SNTP, "SNTP_SYNC");
   }
   else
   {
@@ -839,6 +844,31 @@ void AppNet_GetStatus(AppNetStatus_t *out)
   __set_PRIMASK(primask);
 }
 
+AppErr_t AppNet_Suspend(uint32_t timeout_ms)
+{
+  uint32_t start = osKernelGetTickCount();
+
+  __atomic_store_n(&s_pm_suspend_req, 1U, __ATOMIC_RELEASE);
+
+  while (__atomic_load_n(&s_pm_suspended, __ATOMIC_ACQUIRE) == 0U)
+  {
+    if ((osKernelGetTickCount() - start) >= timeout_ms)
+    {
+      /* 超时回滚挂起请求，防止 NetTask 稍后醒来永久停机 */
+      __atomic_store_n(&s_pm_suspend_req, 0U, __ATOMIC_RELEASE);
+      return APP_ERR_TIMEOUT;
+    }
+    (void)osDelay(20U);
+  }
+
+  return APP_OK;
+}
+
+void AppNet_Resume(void)
+{
+  __atomic_store_n(&s_pm_suspend_req, 0U, __ATOMIC_RELEASE);
+}
+
 void App_NetTask(void)
 {
   uint32_t last_diag_tick = 0UL;
@@ -855,6 +885,7 @@ void App_NetTask(void)
   /* 等待 StartDefaultTask 完成 MX_LWIP_Init() 后再接管网卡与 Socket 服务 */
   while (Bsp_EthIsLwipReady() == 0U)
   {
+    AppMonitor_FeedBit(HB_BIT_NET);
     (void)osDelay(20U);
   }
 
@@ -867,6 +898,35 @@ void App_NetTask(void)
   {
     uint32_t now = osKernelGetTickCount();
     BspEthLinkMode_t cur_mode;
+
+    /* 上报 IWDG 任务心跳并检查 CLI 卡死注入测试（每轮 <= 200~500 ms） */
+    AppMonitor_CheckHang(HB_BIT_NET);
+    AppMonitor_FeedBit(HB_BIT_NET);
+
+    /* 0. 响应低功耗外设挂起请求：由本任务安全降链并停 MAC，恢复时自动重新建链拉起 */
+    if (__atomic_load_n(&s_pm_suspend_req, __ATOMIC_ACQUIRE) != 0U)
+    {
+      if (s_link_up != 0U)
+      {
+        HandleLinkDown();
+      }
+      else
+      {
+        (void)Bsp_EthStopMac();
+      }
+      SyncNetStatusCache();
+      __atomic_store_n(&s_pm_suspended, 1U, __ATOMIC_RELEASE);
+
+      while (__atomic_load_n(&s_pm_suspend_req, __ATOMIC_ACQUIRE) != 0U)
+      {
+        AppMonitor_CheckHang(HB_BIT_NET);
+        AppMonitor_FeedBit(HB_BIT_NET);
+        (void)osDelay(50U);
+      }
+
+      __atomic_store_n(&s_pm_suspended, 0U, __ATOMIC_RELEASE);
+      continue;
+    }
 
     /* 1. 响应 CLI 动态修改网络参数（静态/DHCP/IP/NTP）或恢复出厂设置 */
     if (__atomic_exchange_n(&s_reconfig_req, 0U, __ATOMIC_ACQ_REL) != 0U)
