@@ -13,6 +13,7 @@
 #include "app_control.h"
 #include "app_data.h"
 #include "app_modbus_rtu.h"
+#include "app_monitor.h"
 #include "bsp_rs485.h"
 #include "bsp_uart_cli.h"
 #include "cmsis_os.h"
@@ -58,10 +59,15 @@ void App_SensorTask(void)
     uint16_t humi_x10 = 0U;
     uint32_t elapsed;
 
+    /* 每轮采集前先检查卡死注入并上报心跳（RS-485 最长等待 500 ms 后再次打卡，确保 <= 500 ms 节拍） */
+    AppMonitor_CheckHang(HB_BIT_SENSOR);
+    AppMonitor_FeedBit(HB_BIT_SENSOR);
+
     (void)ModbusRtu_BuildRead03(slave_id, KTH2_REG_TEMP_ADDR, KTH2_REG_READ_QTY, s_tx_frame);
     err = Bsp_Rs485Transceive(s_tx_frame, (uint16_t)sizeof(s_tx_frame),
                               s_rx_frame, (uint16_t)sizeof(s_rx_frame),
                               &rx_len, SENS_RX_TIMEOUT_MS);
+    AppMonitor_FeedBit(HB_BIT_SENSOR);
 
     if ((err == APP_OK) &&
         (ModbusRtu_ParseKth2Resp(s_rx_frame, rx_len, slave_id, &temp_x10, &humi_x10) == APP_OK))
@@ -89,25 +95,35 @@ void App_SensorTask(void)
 
       if (fail_cnt >= SENS_OFFLINE_FAIL_CNT)
       {
-        /* 先置位 FAULT_SENSOR_OFFLINE 再清 sensor_valid，避免 ControlTask 在双锁空隙误判为冷开机待机 */
-        if (AppData_UpdateFaultBit(FAULT_SENSOR_OFFLINE, 1U) != 0U)
+        /* 单锁原子置位断线故障并清空 sensor_valid，同时保证 FAULT_SENS_SET CSV 行记录 sensor_valid=0 */
+        if (AppData_SetSensorOffline() != 0U)
         {
           Bsp_CliPrintf("[SENS] FAULT: KTH2-R offline (3 consecutive failures)\r\n");
         }
-        AppData_UpdateSensor(0, 0U, 0U);
         AppControl_NotifyUpdate();
       }
     }
 
-    /* 精确补齐 1000 ms 轮询周期，不因正常响应耗时或 500 ms 超时导致周期漂移 */
+    /* 精确补齐 1000 ms 轮询周期，分段睡眠并补打卡防止相位抖动误触发 1 s 看门狗监督 */
     elapsed = osKernelGetTickCount() - loop_start;
     if (elapsed < SENS_POLL_PERIOD_MS)
     {
-      osDelay(SENS_POLL_PERIOD_MS - elapsed);
+      uint32_t rem = SENS_POLL_PERIOD_MS - elapsed;
+      if (rem > 400U)
+      {
+        (void)osDelay(rem / 2U);
+        AppMonitor_CheckHang(HB_BIT_SENSOR);
+        AppMonitor_FeedBit(HB_BIT_SENSOR);
+        (void)osDelay(rem - (rem / 2U));
+      }
+      else
+      {
+        (void)osDelay(rem);
+      }
     }
     else
     {
-      osDelay(10U);
+      (void)osDelay(10U);
     }
   }
 }

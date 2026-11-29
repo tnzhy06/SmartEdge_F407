@@ -115,8 +115,8 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
   HAL_GPIO_Init(LCD_DC_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : TP_IRQ_Pin TP_MISO_Pin */
-  GPIO_InitStruct.Pin = TP_IRQ_Pin|TP_MISO_Pin;
+  /*Configure GPIO pins : TP_IRQ_Pin TP_MISO_Pin SD_CARD_DET_Pin */
+  GPIO_InitStruct.Pin = TP_IRQ_Pin|TP_MISO_Pin|SD_CARD_DET_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);

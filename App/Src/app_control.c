@@ -11,6 +11,8 @@
 #include "app_control.h"
 #include "app_can_proto.h"
 #include "app_data.h"
+#include "app_logger.h"
+#include "app_monitor.h"
 #include "bsp_can.h"
 #include "bsp_uart_cli.h"
 #include "cmsis_os.h"
@@ -195,6 +197,7 @@ void App_ControlTask(void)
   uint16_t actual_rpm = 0U;
   uint8_t node_stall_flag = 0U;
   uint8_t prev_node_stall = 0U;
+  uint16_t prev_can_fault_mask = 0U;
 
   AppErr_t err = Bsp_CanInit();
   if (err != APP_OK)
@@ -223,6 +226,11 @@ void App_ControlTask(void)
 
     /* 100 ms 常规巡检节拍，收到控制参数或传感器变更事件时立即唤醒（延迟 < 1 ms） */
     (void)osThreadFlagsWait(CTRL_FLAG_UPDATE, osFlagsWaitAny, CTRL_LOOP_TICK_MS);
+
+    /* 上报 IWDG 任务心跳并检查 CLI 卡死注入测试 */
+    AppMonitor_CheckHang(HB_BIT_CONTROL);
+    AppMonitor_FeedBit(HB_BIT_CONTROL);
+
     now = osKernelGetTickCount();
 
     /* 红线 10：擦写 Sector 11 结束后重置所有 CAN 超时基准，抵消 1~2 s 取指挂起 */
@@ -454,5 +462,30 @@ void App_ControlTask(void)
                  (FAULT_CAN_STALL | FAULT_CAN_CMD_TIMEOUT | FAULT_CAN_NODE_OFFLINE));
     show_state = (can_fault_mask != 0U) ? FAN_FAULT : ctrl_state;
     AppData_UpdateCanFeedback(actual_rpm, sent_rpm, show_state, can_online);
+
+    /* 在 fan_state / actual_rpm / can_online 全部同步完成后再投递 CAN 故障跃迁日志，确保 CSV 快照无滞后 */
+    if (can_fault_mask != prev_can_fault_mask)
+    {
+      uint16_t changed = (uint16_t)(can_fault_mask ^ prev_can_fault_mask);
+      if ((changed & FAULT_CAN_NODE_OFFLINE) != 0U)
+      {
+        AppLog_PostEvent(LOG_EVT_FAULT,
+                         ((can_fault_mask & FAULT_CAN_NODE_OFFLINE) != 0U) ? "FAULT_OFFL_SET"
+                                                                           : "FAULT_OFFL_CLR");
+      }
+      if ((changed & FAULT_CAN_CMD_TIMEOUT) != 0U)
+      {
+        AppLog_PostEvent(LOG_EVT_FAULT,
+                         ((can_fault_mask & FAULT_CAN_CMD_TIMEOUT) != 0U) ? "FAULT_CMDT_SET"
+                                                                          : "FAULT_CMDT_CLR");
+      }
+      if ((changed & FAULT_CAN_STALL) != 0U)
+      {
+        AppLog_PostEvent(LOG_EVT_FAULT,
+                         ((can_fault_mask & FAULT_CAN_STALL) != 0U) ? "FAULT_STALL_SET"
+                                                                    : "FAULT_STALL_CLR");
+      }
+      prev_can_fault_mask = can_fault_mask;
+    }
   }
 }

@@ -435,7 +435,7 @@ static uint16_t HandleWriteSingle(const uint8_t *req, uint16_t req_len,
   {
     if (val == REG_OTA_MAGIC)
     {
-      Bsp_CliPrintf("[MODBUS] OTA control word 0xA55A received (reserved for M5).\r\n");
+      Bsp_CliPrintf("[MODBUS] OTA control word 0xA55A verified (stub active; use CLI 'ota enter' to reboot).\r\n");
       return BuildException(req, MB_FC_WRITE_SINGLE, MB_EXC_SLAVE_FAIL, resp, resp_max);
     }
     return BuildException(req, MB_FC_WRITE_SINGLE, MB_EXC_ILLEGAL_VAL, resp, resp_max);
@@ -511,7 +511,7 @@ static uint16_t HandleWriteMulti(const uint8_t *req, uint16_t req_len,
     uint16_t val = ReadBe16(&req[13]);
     if (val == REG_OTA_MAGIC)
     {
-      Bsp_CliPrintf("[MODBUS] OTA control word 0xA55A received via 0x10 (reserved for M5).\r\n");
+      Bsp_CliPrintf("[MODBUS] OTA control word 0xA55A verified via 0x10 (stub active; use CLI 'ota enter').\r\n");
       return BuildException(req, MB_FC_WRITE_MULTI, MB_EXC_SLAVE_FAIL, resp, resp_max);
     }
     return BuildException(req, MB_FC_WRITE_MULTI, MB_EXC_ILLEGAL_VAL, resp, resp_max);

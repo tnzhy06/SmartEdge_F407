@@ -6,6 +6,7 @@
  */
 
 #include "bsp_flash.h"
+#include "bsp_wdt.h"
 #include "stm32f4xx_hal.h"
 #include <stddef.h>
 #include <string.h>
@@ -44,7 +45,8 @@ AppErr_t Bsp_FlashEraseWriteSector11(const void *data, uint32_t len_bytes)
     return APP_ERR_PERM;
   }
 
-  /* M5 启用 IWDG 后须在此处（擦除前）及编程后各执行一次 Bsp_WdtRefresh() 防止 1-2 s 擦除触发复位 */
+  /* DR-01 防坑：擦除 128 KB Sector 11 阻塞取指 1~2 s，擦除前先喂狗拉满 4 s 倒计时 */
+  Bsp_WdtRefresh();
 
   if (HAL_FLASH_Unlock() != HAL_OK)
   {
@@ -86,6 +88,9 @@ AppErr_t Bsp_FlashEraseWriteSector11(const void *data, uint32_t len_bytes)
   }
 
   (void)HAL_FLASH_Lock();
+
+  /* DR-01 防坑：擦写与锁 Flash 完成后立即二次喂狗，为任务调度恢复留足余量 */
+  Bsp_WdtRefresh();
 
   /* 写入结束后逐字节回读比对，确认 Flash 内容与源缓冲 100% 一致 */
   if (ret == APP_OK)

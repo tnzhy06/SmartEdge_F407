@@ -154,6 +154,13 @@ void AppData_UpdateCanFeedback(uint16_t actual_rpm, uint16_t active_target_rpm,
 uint8_t AppData_UpdateFaultBit(FaultBit_t bit, uint8_t active);
 
 /**
+ * @brief  单锁原子置位传感器断线故障并清空有效标志与采样值，解锁后投递 FAULT_SENS_SET 日志
+ * @return uint8_t 1 表示传感器故障位首次由 0 跃迁至 1，0 表示此前已处于断线故障态
+ * @note   避免 ControlTask 在双锁空隙误判为冷开机待机，同时确保事件 CSV 快照中 sensor_valid=0
+ */
+uint8_t AppData_SetSensorOffline(void);
+
+/**
  * @brief  递增 RS-485 累计通信错误计数（线程安全）
  */
 void AppData_IncRs485Err(void);
@@ -183,6 +190,12 @@ void AppData_UpdateRtcTime(uint32_t rtc_unix_ts);
  * @param[in] sntp_synced SNTP 校时完成标志（1=已成功校时，0=未校时）
  */
 void AppData_UpdateNet(uint8_t link_up, uint32_t ipv4, uint8_t sntp_synced);
+
+/**
+ * @brief  更新 TF 卡挂载就绪标志（由 LogTask 调用）
+ * @param[in] ready 1=已挂载就绪，0=未插卡或异常
+ */
+void AppData_UpdateTfReady(uint8_t ready);
 
 /**
  * @brief  向 CCMRAM 历史趋势环形数组追加一个采样点（由 defaultTask 每 10 s 调用）

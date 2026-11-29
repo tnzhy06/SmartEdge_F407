@@ -72,6 +72,8 @@ set(USER_SOURCES
     BSP/Src/bsp_rs485.c
     BSP/Src/bsp_can.c
     BSP/Src/bsp_eth.c
+    BSP/Src/bsp_wdt.c
+    BSP/Src/bsp_sdcard.c
     App/Src/app_cfg.c
     App/Src/app_data.c
     App/Src/app_modbus_rtu.c
@@ -84,6 +86,9 @@ set(USER_SOURCES
     App/Src/app_fansim.c
     App/Src/app_control.c
     App/Src/app_net.c
+    App/Src/app_logger.c
+    App/Src/app_ota.c
+    App/Src/app_pm.c
     App/Src/ui_main.c
     App/Src/ui_page_overview.c
     App/Src/ui_page_trend.c

@@ -8,6 +8,7 @@
 
 #include "app_data.h"
 #include "app_control.h"
+#include "app_logger.h"
 #include "bsp_st7789.h"
 #include "cmsis_os.h"
 #include <stddef.h>
@@ -167,7 +168,37 @@ uint8_t AppData_UpdateFaultBit(FaultBit_t bit, uint8_t active)
   g_sys.fault_mask = new_mask;
   UnlockState();
 
+  /* 传感器故障位恢复由本处投递日志（调用前已更新温湿度）；CAN 故障日志由 ControlTask 在同步反馈状态后统一投递 */
+  if ((new_mask != old_mask) && (bit == FAULT_SENSOR_OFFLINE))
+  {
+    AppLog_PostEvent(LOG_EVT_FAULT, (active != 0U) ? "FAULT_SENS_SET" : "FAULT_SENS_CLR");
+  }
+
   return (new_mask != old_mask) ? 1U : 0U;
+}
+
+uint8_t AppData_SetSensorOffline(void)
+{
+  uint16_t old_mask;
+  uint16_t new_mask;
+
+  /* 单锁原子置位 FAULT_SENSOR_OFFLINE 并清零 sensor_valid，兼顾零双锁空隙与 CSV 事件快照准确 */
+  LockState();
+  old_mask = g_sys.fault_mask;
+  new_mask = (uint16_t)(old_mask | (uint16_t)FAULT_SENSOR_OFFLINE);
+  g_sys.fault_mask = new_mask;
+  g_sys.sensor_valid = 0U;
+  g_sys.temp_x10 = 0;
+  g_sys.humi_x10 = 0U;
+  UnlockState();
+
+  if (new_mask != old_mask)
+  {
+    AppLog_PostEvent(LOG_EVT_FAULT, "FAULT_SENS_SET");
+    return 1U;
+  }
+
+  return 0U;
 }
 
 void AppData_IncRs485Err(void)
@@ -208,6 +239,13 @@ void AppData_UpdateNet(uint8_t link_up, uint32_t ipv4, uint8_t sntp_synced)
   UnlockState();
 }
 
+void AppData_UpdateTfReady(uint8_t ready)
+{
+  LockState();
+  g_sys.tf_ready = (ready != 0U) ? 1U : 0U;
+  UnlockState();
+}
+
 void AppData_PushTrendPoint(int16_t temp_x10, uint16_t humi_x10, uint16_t rpm)
 {
   LockState();
@@ -236,17 +274,24 @@ void AppData_GetTrendCopy(TrendRing_t *out)
 
 AppErr_t AppCtrl_SetMode(uint8_t mode)
 {
+  uint8_t changed;
+
   if ((mode != CTRL_MODE_AUTO) && (mode != CTRL_MODE_MANUAL))
   {
     return APP_ERR_PARAM;
   }
 
   LockState();
+  changed = (g_sys.ctrl_mode != mode) ? 1U : 0U;
   g_sys.ctrl_mode = mode;
   UnlockState();
 
   /* 立即唤醒高优先级 ControlTask 重算状态机并经 CAN1 下发最新指令 */
   AppControl_NotifyUpdate();
+  if (changed != 0U)
+  {
+    AppLog_PostEvent(LOG_EVT_MODE, (mode == CTRL_MODE_MANUAL) ? "MODE_MANUAL" : "MODE_AUTO");
+  }
   return APP_OK;
 }
 
@@ -332,6 +377,7 @@ AppErr_t AppCtrl_ApplyBatch(const AppCtrlBatch_t *batch)
   int16_t snap_stop;
   uint16_t snap_rpm;
   uint8_t snap_bl;
+  uint8_t mode_changed = 0U;
   uint8_t need_ctrl_notify;
   uint8_t need_cfg_sync;
 
@@ -387,6 +433,10 @@ AppErr_t AppCtrl_ApplyBatch(const AppCtrlBatch_t *batch)
 
   if (batch->set_mode != 0U)
   {
+    if (g_sys.ctrl_mode != batch->mode)
+    {
+      mode_changed = 1U;
+    }
     g_sys.ctrl_mode = batch->mode;
   }
   if (batch->set_run != 0U)
@@ -428,6 +478,10 @@ AppErr_t AppCtrl_ApplyBatch(const AppCtrlBatch_t *batch)
   if (need_ctrl_notify != 0U)
   {
     AppControl_NotifyUpdate();
+  }
+  if (mode_changed != 0U)
+  {
+    AppLog_PostEvent(LOG_EVT_MODE, (eff_mode == CTRL_MODE_MANUAL) ? "MODE_MANUAL" : "MODE_AUTO");
   }
 
   need_cfg_sync = (uint8_t)((batch->set_rpm != 0U) || (batch->set_t_start != 0U) ||

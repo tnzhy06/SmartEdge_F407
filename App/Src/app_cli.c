@@ -11,13 +11,18 @@
 #include "app_data.h"
 #include "app_fansim.h"
 #include "app_hmi.h"
+#include "app_logger.h"
 #include "app_modbus_tcp.h"
+#include "app_monitor.h"
 #include "app_net.h"
+#include "app_ota.h"
 #include "bsp_can.h"
 #include "bsp_eth.h"
 #include "bsp_rs485.h"
+#include "bsp_sdcard.h"
 #include "bsp_sys.h"
 #include "bsp_uart_cli.h"
+#include "bsp_wdt.h"
 #include "cmsis_os.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -33,6 +38,7 @@ extern osThreadId_t ControlTaskHandle;
 extern osThreadId_t FanSimTaskHandle;
 extern osThreadId_t SensorTaskHandle;
 extern osThreadId_t NetTaskHandle;
+extern osThreadId_t LogTaskHandle;
 
 /** @brief 单行命令最大缓存长度（字节） */
 #define CLI_LINE_MAX 128U
@@ -127,24 +133,28 @@ static uint8_t ParseIpv4(const char *s, uint32_t *out_ip)
  */
 static void CmdHelp(void)
 {
-  Bsp_CliPrintf("Available commands (M4):\r\n");
+  Bsp_CliPrintf("Available commands (M5 Full System):\r\n");
   Bsp_CliPrintf("  help                              - Show this help\r\n");
-  Bsp_CliPrintf("  status                            - Show sensor/CAN/NET/HMI/CFG/RTOS status\r\n");
+  Bsp_CliPrintf("  status                            - Show sensor/CAN/NET/TF/WDT/RTOS status\r\n");
   Bsp_CliPrintf("  bus                               - Show CAN1/CAN2 & RS-485 hardware regs\r\n");
   Bsp_CliPrintf("  net [status]                      - Show ETH PHY/IP/Modbus TCP/SNTP diag\r\n");
   Bsp_CliPrintf("  net mode static|dhcp              - Switch IP mode & auto-save\r\n");
   Bsp_CliPrintf("  net ip <ip> <mask> <gw>           - Set static IPv4/Mask/GW & auto-save\r\n");
   Bsp_CliPrintf("  net ntp <ip|auto>                 - Set custom NTP IP or public DNS pool\r\n");
   Bsp_CliPrintf("  sntp sync                         - Trigger immediate SNTP time sync\r\n");
+  Bsp_CliPrintf("  log [status|test]                 - Show TF/FatFs stats or post test log\r\n");
   Bsp_CliPrintf("  fault stall on|off                - Inject/clear CAN2 fan stall fault\r\n");
   Bsp_CliPrintf("  fault timeout on|off              - Inject/clear CAN2 cmd ACK timeout\r\n");
   Bsp_CliPrintf("  fault offline on|off              - Inject/clear CAN2 node offline fault\r\n");
   Bsp_CliPrintf("  fault clear                       - Clear all injected CAN faults\r\n");
+  Bsp_CliPrintf("  wdt [status]                      - Show IWDG armed state & 5-task HB mask\r\n");
+  Bsp_CliPrintf("  wdt hang <control|fansim|sensor|net|hmi|monitor> - Inject task hang (~4s IWDG)\r\n");
   Bsp_CliPrintf("  rtc set YYYY-MM-DD HH:MM:SS       - Set RTC date & time\r\n");
   Bsp_CliPrintf("  bl <10..100>                      - Set LCD backlight brightness (%%)\r\n");
   Bsp_CliPrintf("  touch cal                         - Launch 4-point touch calibration\r\n");
   Bsp_CliPrintf("  cfg save                          - Flush config to Sector 11 now\r\n");
   Bsp_CliPrintf("  cfg reset                         - Restore default config & save\r\n");
+  Bsp_CliPrintf("  ota enter                         - Safe stop, flush TF/CFG, set DR2 & reboot\r\n");
   Bsp_CliPrintf("  reboot                            - Trigger software reset (SW)\r\n");
 }
 
@@ -156,8 +166,10 @@ static void CmdStatus(void)
   AppState_t snap;
   AppNetStatus_t net_st;
   AppHmiMemStats_t lv_mem;
+  AppLogStats_t log_st;
   BspDateTime_t dt = {0};
   AppErr_t rtc_err;
+  char hung_str[32];
   uint32_t mon_wm = 0U;
   uint32_t cli_wm = 0U;
   uint32_t hmi_wm = 0U;
@@ -165,11 +177,13 @@ static void CmdStatus(void)
   uint32_t sim_wm = 0U;
   uint32_t sens_wm = 0U;
   uint32_t net_wm = 0U;
+  uint32_t log_wm = 0U;
   int16_t abs_t;
 
   AppData_GetSnapshot(&snap);
   AppNet_GetStatus(&net_st);
   AppHmi_GetMemStats(&lv_mem);
+  AppLog_GetStats(&log_st);
   rtc_err = Bsp_RtcGetDateTime(&dt);
 
   /* 读取任务剩余最小栈空间（单位：Words，乘 4 为 Bytes），便于验证栈预算是否充裕 */
@@ -201,14 +215,19 @@ static void CmdStatus(void)
   {
     net_wm = (uint32_t)uxTaskGetStackHighWaterMark((TaskHandle_t)NetTaskHandle);
   }
+  if (LogTaskHandle != NULL)
+  {
+    log_wm = (uint32_t)uxTaskGetStackHighWaterMark((TaskHandle_t)LogTaskHandle);
+  }
 
   abs_t = (snap.temp_x10 < 0) ? (int16_t)(-snap.temp_x10) : snap.temp_x10;
 
-  Bsp_CliPrintf("---- SmartEdge_F407 Status (M4) ----\r\n");
-  Bsp_CliPrintf(" Reset   : %s (code=%u, hung=0x%02X)\r\n",
+  Bsp_CliPrintf("---- SmartEdge_F407 Status (M5) ----\r\n");
+  Bsp_CliPrintf(" Reset   : %s (code=%u, hung=0x%02X [%s])\r\n",
                 Bsp_SysResetReasonStr((ResetReason_t)snap.reset_reason),
                 (unsigned int)snap.reset_reason,
-                (unsigned int)snap.hung_task_mask);
+                (unsigned int)snap.hung_task_mask,
+                AppMonitor_HungMaskStr(snap.hung_task_mask, hung_str, (uint16_t)sizeof(hung_str)));
   Bsp_CliPrintf(" Uptime  : %lu s\r\n", (unsigned long)snap.uptime_sec);
   if (rtc_err == APP_OK)
   {
@@ -255,16 +274,29 @@ static void CmdStatus(void)
                 (unsigned int)((snap.ipv4_addr >> 24) & 0xFFU),
                 (snap.sntp_synced != 0U) ? "OK" : "WAIT",
                 (unsigned int)net_st.active_clients);
+  Bsp_CliPrintf(" TF Log  : State=%s | Ins=%u Mnt=%u | Wr=%lu Drop=%lu Q=%lu | File=%s\r\n",
+                AppLog_StateStr((LogSdState_t)log_st.sd_state),
+                (unsigned int)log_st.sd_diag.inserted,
+                (unsigned int)log_st.sd_diag.mounted,
+                (unsigned long)log_st.written_cnt,
+                (unsigned long)log_st.drop_cnt,
+                (unsigned long)log_st.queued_now,
+                (log_st.sd_diag.cur_file[0] != '\0') ? log_st.sd_diag.cur_file : "-");
+  Bsp_CliPrintf(" WDT     : Armed=%u | LastHB=0x%02lX/0x%02X\r\n",
+                (unsigned int)Bsp_WdtIsStarted(),
+                (unsigned long)AppMonitor_GetLastHbMask(),
+                (unsigned int)HB_MASK_ALL);
   Bsp_CliPrintf(" Config  : Src=%s | T_ON=%d.%d C | T_OFF=%d.%d C | BL=%u%% | Cal=%u\r\n",
                 (AppCfg_IsLoadedFromFlash() != 0U) ? "Sector11" : "DEFAULT",
                 (int)(snap.temp_start_x10 / 10), (int)(snap.temp_start_x10 % 10),
                 (int)(snap.temp_stop_x10 / 10), (int)(snap.temp_stop_x10 % 10),
                 (unsigned int)snap.backlight_pct,
                 (unsigned int)AppCfg_IsTouchCalibrated());
-  Bsp_CliPrintf(" GPIO    : LED2=%u | KEY(PA0)=%u | FLASH_CS(PA4)=%u\r\n",
+  Bsp_CliPrintf(" GPIO    : LED2=%u | KEY(PA0)=%u | FLASH_CS(PA4)=%u | SD_DET(PD3)=%u\r\n",
                 (unsigned int)Bsp_LedIsOn(),
                 (unsigned int)Bsp_KeyIsPressed(),
-                (unsigned int)Bsp_FlashGuardIsHigh());
+                (unsigned int)Bsp_FlashGuardIsHigh(),
+                (unsigned int)Bsp_SdIsInserted());
   Bsp_CliPrintf(" LVGLMem : Used=%u%% | Free=%lu/%lu B | MaxUsed=%lu B (CCMRAM)\r\n",
                 (unsigned int)lv_mem.used_pct,
                 (unsigned long)lv_mem.free_bytes,
@@ -273,10 +305,10 @@ static void CmdStatus(void)
   Bsp_CliPrintf(" RTOS    : FreeHeap=%lu B (MinEver=%lu B)\r\n",
                 (unsigned long)xPortGetFreeHeapSize(),
                 (unsigned long)xPortGetMinimumEverFreeHeapSize());
-  Bsp_CliPrintf(" StackWM : Mon=%lu | Cli=%lu | Hmi=%lu | Ctrl=%lu | Sim=%lu | Sens=%lu | Net=%lu W\r\n",
+  Bsp_CliPrintf(" StackWM : Mon=%lu | Cli=%lu | Hmi=%lu | Ctrl=%lu | Sim=%lu | Sens=%lu | Net=%lu | Log=%lu W\r\n",
                 (unsigned long)mon_wm, (unsigned long)cli_wm, (unsigned long)hmi_wm,
                 (unsigned long)ctrl_wm, (unsigned long)sim_wm, (unsigned long)sens_wm,
-                (unsigned long)net_wm);
+                (unsigned long)net_wm, (unsigned long)log_wm);
 }
 
 /**
@@ -680,6 +712,110 @@ static void CmdBacklight(const char *arg)
 }
 
 /**
+ * @brief  处理 "log [status|test]" 命令：打印 TF 卡/FatFs 详细诊断或手动投递测试日志
+ * @param[in] args 命令参数子串（可为 NULL）
+ */
+static void CmdLog(const char *args)
+{
+  AppLogStats_t st;
+
+  if ((args != NULL) && (strcmp(args, "test") == 0))
+  {
+    AppLog_PostEvent(LOG_EVT_CONFIG, "CLI_TEST");
+    Bsp_CliPrintf("Test CSV event 'CLI_TEST' posted to logQueue.\r\n");
+    return;
+  }
+
+  if ((args != NULL) && (args[0] != '\0') && (strcmp(args, "status") != 0))
+  {
+    Bsp_CliPrintf("Usage: log [status|test]\r\n");
+    return;
+  }
+
+  AppLog_GetStats(&st);
+  Bsp_CliPrintf("---- TF Card & CSV Logger Diag (M5) ----\r\n");
+  Bsp_CliPrintf(" State  : %s | PD3(Ins)=%u | Mounted=%u | LastFR=%u\r\n",
+                AppLog_StateStr((LogSdState_t)st.sd_state),
+                (unsigned int)st.sd_diag.inserted,
+                (unsigned int)st.sd_diag.mounted,
+                (unsigned int)st.sd_diag.last_fresult);
+  Bsp_CliPrintf(" Media  : Type=%u | Cap=%lu MB | Free=%lu MB | Mounts=%lu\r\n",
+                (unsigned int)st.sd_diag.card_type,
+                (unsigned long)st.sd_diag.capacity_mb,
+                (unsigned long)st.sd_diag.free_mb,
+                (unsigned long)st.sd_diag.mount_cnt);
+  Bsp_CliPrintf(" Queue  : Posted=%lu | Written=%lu | Err=%lu | Drop=%lu | Pending=%lu\r\n",
+                (unsigned long)st.posted_cnt,
+                (unsigned long)st.written_cnt,
+                (unsigned long)st.sd_diag.write_err_cnt,
+                (unsigned long)st.drop_cnt,
+                (unsigned long)st.queued_now);
+  Bsp_CliPrintf(" File   : %s\r\n",
+                (st.sd_diag.cur_file[0] != '\0') ? st.sd_diag.cur_file : "(none)");
+}
+
+/**
+ * @brief  处理 "wdt [status | hang <task>]" 命令：查询看门狗状态或注入指定任务受控卡死
+ * @param[in] args 命令参数子串（可为 NULL）
+ */
+static void CmdWdt(const char *args)
+{
+  uint32_t bit = 0UL;
+
+  if ((args == NULL) || (args[0] == '\0') || (strcmp(args, "status") == 0))
+  {
+    Bsp_CliPrintf("IWDG: Armed=%u (~4.0 s) | LastHB=0x%02lX / Expect=0x%02X\r\n",
+                  (unsigned int)Bsp_WdtIsStarted(),
+                  (unsigned long)AppMonitor_GetLastHbMask(),
+                  (unsigned int)HB_MASK_ALL);
+    return;
+  }
+
+  if (strncmp(args, "hang ", 5U) != 0)
+  {
+    Bsp_CliPrintf("Usage: wdt [status] | wdt hang <control|fansim|sensor|net|hmi|monitor>\r\n");
+    return;
+  }
+
+  args += 5U;
+  if (strcmp(args, "control") == 0)
+  {
+    bit = HB_BIT_CONTROL;
+  }
+  else if (strcmp(args, "fansim") == 0)
+  {
+    bit = HB_BIT_FANSIM;
+  }
+  else if (strcmp(args, "sensor") == 0)
+  {
+    bit = HB_BIT_SENSOR;
+  }
+  else if (strcmp(args, "net") == 0)
+  {
+    bit = HB_BIT_NET;
+  }
+  else if (strcmp(args, "hmi") == 0)
+  {
+    bit = HB_BIT_HMI;
+  }
+  else if (strcmp(args, "monitor") == 0)
+  {
+    bit = HB_BIT_MONITOR;
+  }
+  else
+  {
+    Bsp_CliPrintf("Unknown task '%s'. Valid: control|fansim|sensor|net|hmi|monitor\r\n", args);
+    return;
+  }
+
+  if (AppMonitor_InjectHang(bit) == APP_OK)
+  {
+    Bsp_CliPrintf("Injected hang into '%s' (bit=0x%02lX). Expect IWDG reset in ~4-6 s.\r\n",
+                  args, (unsigned long)bit);
+  }
+}
+
+/**
  * @brief  解析并分发单行串口命令（自动裁剪首尾空白字符）
  * @param[in,out] line 已去除首尾换行符的可修改命令字符串
  */
@@ -728,6 +864,26 @@ static void DispatchLine(char *line)
   {
     AppNet_RequestSntpSync();
     Bsp_CliPrintf("SNTP sync requested.\r\n");
+  }
+  else if (strcmp(line, "log") == 0)
+  {
+    CmdLog(NULL);
+  }
+  else if (strncmp(line, "log ", 4U) == 0)
+  {
+    CmdLog(line + 4U);
+  }
+  else if (strcmp(line, "wdt") == 0)
+  {
+    CmdWdt(NULL);
+  }
+  else if (strncmp(line, "wdt ", 4U) == 0)
+  {
+    CmdWdt(line + 4U);
+  }
+  else if (strcmp(line, "ota enter") == 0)
+  {
+    App_OtaRequestUpgrade();
   }
   else if (strncmp(line, "fault ", 6U) == 0)
   {
@@ -807,7 +963,6 @@ void App_CliTask(void)
     while (Bsp_CliReadLine(line, (uint16_t)sizeof(line)) > 0U)
     {
       DispatchLine(line);
-      Bsp_CliPrintf("> ");
     }
   }
 }
