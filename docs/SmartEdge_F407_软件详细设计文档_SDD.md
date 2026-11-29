@@ -5,11 +5,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | **文档编号** | `SE-F407-SDD-001` |
-| **文档版本** | `V1.4` |
-| **文档状态** | 基线定稿（M5 实测同步） |
+| **文档版本** | `V1.5` |
+| **文档状态** | 基线同步（v1.0.0 全量实测对齐） |
 | **项目名称** | SmartEdge_F407 工业边缘采集网关与本地触控终端 |
 | **工程根目录** | `D:\SmartEdge_F407`（STM32CubeMX 原生 CMake 工程，纯 C11） |
-| **上游基线** | [软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001`）<br>[硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001`）<br>[软件架构设计文档（SAD）](./SmartEdge_F407_软件架构设计文档_SAD.md)（`SE-F407-SAD-001` V2.4） |
+| **上游基线** | [软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001` V1.1）<br>[硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001` V1.2）<br>[软件架构设计文档（SAD）](./SmartEdge_F407_软件架构设计文档_SAD.md)（`SE-F407-SAD-001` V2.5） |
 | **编制日期** | 2026-11-29 |
 
 ### 修订记录
@@ -21,6 +21,7 @@
 | `V1.2` | 2026-11-28 | 同步 M3 阶段实测落地细节：细化 `bsp_rs485`/`bsp_can` 硬件诊断快照 API 与 CLI `bus` 命令、补充 `AppState_t.can_online` 与 `AppData_UpdateCanFeedback()` 签名、`AppControl_NotifyUpdate()`/`AppControl_ResetCanTimers()` 联动以及节点失联时收敛从属故障位策略。 |
 | `V1.3` | 2026-11-29 | 同步 M4 阶段实测落地细节：默认静态网段更新为 `192.168.31.100/24`（网关 `192.168.31.1`）；细化 `bsp_eth` 完整 API（新版 HAL `HAL_ETH_STATE_STARTED` 热插拔切换与缓存式 MDIO 诊断防并发）、`app_cfg` 网络配置 API、`app_modbus_tcp` 统计与两阶段 `0x10` 校验、`app_net`（`LOCK_TCPIP_CORE`、取消 `EthLink` 线程、静态 IP 自动补配 DNS、SNTP `1 h` 周期与原子回调解耦）及 CLI `net` 诊断/配置命令。 |
 | `V1.4` | 2026-11-29 | 同步 M5 阶段实测落地细节：对齐 `LogEvent_t`/`LogMsg_t` 精确 48 B 布局；拆出 `bsp_wdt.h/.c`；在 `bsp_sdcard.c` 实现 RTOS 零竞态 `Diskio_drvTypeDef`（`osThreadFlagsWait` + `Bsp_SdNotifyFromIsr()` + `HAL_SD_ErrorCallback`/`BSP_SD_AbortCallback`）替代裸机 `sd_diskio` 模板；补充 `AppNet_Suspend/Resume()`、`AppCfg_FlushIfDirty()`、`AppData_SetSensorOffline()`、`AppOta_ConsumeBootFlag()`、`HAL_RTCEx_SetWakeUpTimer_IT()` + `RTC_WKUP_IRQHandler` 与单工程 Modbus `0x01F0` 约定。 |
+| `V1.5` | 2026-11-29 | 随 `v1.0.0` 基线清理细节残影：同步 1.1 节上游 SAD 版本号、对齐 5.1/5.2 节 `AppData_*`/`AppCfg_*` 与 `LOG_EVT_FAULT` 签名、勾选 7.2 节已完成的设计评审签核项。 |
 
 ---
 
@@ -28,7 +29,7 @@
 
 ### 1.1 编写目的
 
-本《软件详细设计文档（SDD）》直接面向编码实现与设计评审，将 `SE-F407-SAD-001`（V2.1）中的模块划分细化到**文件级数据结构、精确字段布局、函数 API 签名、状态机流转、中断/DMA 交互时序以及 STM32F407 硬件避坑要点**。开发前须依据第 7 章评审清单完成逐项核查，确保编码一次成型、避免后期推翻返工。
+本《软件详细设计文档（SDD）》直接面向编码实现与设计评审，将 `SE-F407-SAD-001`（V2.5）中的模块划分细化到**文件级数据结构、精确字段布局、函数 API 签名、状态机流转、中断/DMA 交互时序以及 STM32F407 硬件避坑要点**。开发前须依据第 7 章评审清单完成逐项核查，确保编码一次成型、避免后期推翻返工。
 
 ### 1.2 全局编码与错误码约定
 
@@ -368,18 +369,22 @@ typedef struct {
 
 - **对外 API**：
   ```c
-  void AppData_Init(const AppConfig_t *cfg, ResetReason_t rst, uint16_t hung_mask);
-  void AppData_GetSnapshot(AppState_t *out);
+  void    AppData_Init(const AppConfig_t *cfg, ResetReason_t rst, uint16_t hung_mask);
+  void    AppData_ApplyConfig(const AppConfig_t *cfg);
+  void    AppData_GetSnapshot(AppState_t *out);
   void    AppData_UpdateSensor(int16_t temp_x10, uint16_t humi_x10, uint8_t valid);
   void    AppData_UpdateCanFeedback(uint16_t actual_rpm, uint16_t active_target_rpm,
                                     uint8_t fan_state, uint8_t can_online);
   uint8_t AppData_UpdateFaultBit(FaultBit_t bit, uint8_t active); /* 返回 1 表示实际跃迁 */
+  uint8_t AppData_SetSensorOffline(void);
   void    AppData_IncRs485Err(void);
   void    AppData_IncCanErr(void);
-  void AppData_UpdateNet(uint8_t link_up, uint32_t ipv4, uint8_t sntp_synced);
-  void AppData_UpdateSystemTick(uint32_t uptime_sec, uint32_t rtc_unix, uint8_t tf_ready);
-  void AppData_PushTrendPoint(int16_t temp_x10, uint16_t humi_x10, uint16_t rpm);
-  void AppData_GetTrendCopy(TrendRing_t *out);
+  void    AppData_UpdateSystemTick(uint32_t uptime_sec, uint32_t rtc_unix_ts);
+  void    AppData_UpdateRtcTime(uint32_t rtc_unix_ts);
+  void    AppData_UpdateNet(uint8_t link_up, uint32_t ipv4, uint8_t sntp_synced);
+  void    AppData_UpdateTfReady(uint8_t ready);
+  void    AppData_PushTrendPoint(int16_t temp_x10, uint16_t humi_x10, uint16_t rpm);
+  void    AppData_GetTrendCopy(TrendRing_t *out);
 
   /* 受校验控制接口（HMI / Modbus TCP / CLI 统一入口） */
   AppErr_t AppCtrl_SetMode(uint8_t mode);
@@ -392,7 +397,7 @@ typedef struct {
 - **核心内部逻辑**：
   - `AppCtrl_SetManualRun(run, from_modbus)`：校验 `run <= 1`（否则 `APP_ERR_PARAM`）→ 取锁检查 `if (from_modbus && g_sys.ctrl_mode == CTRL_MODE_AUTO)` 返回 `APP_ERR_PERM`（对应 Modbus 异常码 `0x04`）→ 更新 `g_sys.manual_run = run` → 解锁 → `osThreadFlagsSet(ControlTaskHandle, FLAG_CTRL_UPDATE)`。
   - `AppCtrl_SetThresholds(start, stop)`：校验 `0 <= stop && start <= 700 && (start - stop) >= 10` → 更新 `g_sys` → 解锁 → 调 `AppCfg_MarkDirty()` 与唤醒 `ControlTask`。
-  - `AppData_UpdateFaultBit(bit, active)`：仅当新旧位值**发生变化**时才更新 `g_sys.fault_mask` 并在解锁后调用 `AppLog_PostEvent(LOG_EVT_FAULT_CHG, ...)`，天然去重不刷屏。
+  - `AppData_UpdateFaultBit(bit, active)`：仅当新旧位值**发生变化**时才更新 `g_sys.fault_mask` 并在解锁后调用 `AppLog_PostEvent(LOG_EVT_FAULT, ...)`，天然去重不刷屏。
 
 ### 5.2 `app_cfg`（Sector 11 持久化与 2 s 防抖）
 
@@ -412,6 +417,7 @@ typedef struct {
   void     AppCfg_MarkDirty(void);      /* 任意配置变更调用，重置 2s 计时器 */
   AppErr_t AppCfg_PollSave(void);       /* 由 defaultTask 每 1s 轮询调用 */
   AppErr_t AppCfg_FlushNow(void);       /* 立即写盘（含并发写盘有界等待） */
+  AppErr_t AppCfg_FlushIfDirty(void);   /* 仅存在脏标记时立即刷盘（供 OTA/低功耗停机前调用） */
   void     AppCfg_ApplyDefaultMemory(AppConfig_t *out_def);
   AppErr_t AppCfg_ResetToDefault(void);
   ```
@@ -725,10 +731,10 @@ stateDiagram-v2
 
 在新建第一个 `.c` 文件之前，逐项核对以下评审项：
 
-- [ ] **接口一致性**：`SRS`、`HW`、`SAD`、`SDD` 四份文档中的引脚号、Modbus TCP 寄存器地址（`0x0000–0x000B`、`0x0100–0x0105`、`0x01F0`）、CAN 帧 ID（`0x101`/`0x201`/`0x202`/`0x701`）、故障位掩码（bit0–bit4）完全一致。
-- [ ] **CubeMX 生成项确认**：`TIM6` 为 HAL 时基、`CMSIS_V2`、`TOTAL_HEAP_SIZE = 36864`、8 个任务栈（Words）与 5 个内核对象（`sysMutex`/`can1RxQueue`/`can2RxQueue`/`logQueue`/`lcdDmaSem`）已对齐 `SAD` 第 3.1 节。
-- [ ] **死锁与线程安全审查**：全工程仅 `sysMutex` 一把互斥锁（无多锁嵌套死锁可能）；无任何 ISR 调用 Mutex；无任何非 `HmiTask` 任务调用 `lv_*`。
-- [ ] **边界条件审查**：KTH2-R 负温度补码（如 `-21.7 °C`）、TCP 粘包/半包、CAN 发送邮箱满、TF 卡拔出/未插卡、Flash 全 `0xFF` 首次启动均有明确处理分支。
+- [x] **接口一致性**：`SRS`、`HW`、`SAD`、`SDD` 四份文档中的引脚号、Modbus TCP 寄存器地址（`0x0000–0x000B`、`0x0100–0x0105`、`0x01F0`）、CAN 帧 ID（`0x101`/`0x201`/`0x202`/`0x701`）、故障位掩码（bit0–bit4）完全一致（已随 `v1.0.0` 全量验收确认）。
+- [x] **CubeMX 生成项确认**：`TIM6` 为 HAL 时基、`CMSIS_V2`、`TOTAL_HEAP_SIZE = 36864`、8 个任务栈（Words）与 5 个内核对象（`sysMutex`/`can1RxQueue`/`can2RxQueue`/`logQueue`/`lcdDmaSem`）已对齐 `SAD` 第 3.1 节（已随 `v1.0.0` 全量验收确认）。
+- [x] **死锁与线程安全审查**：全工程仅 `sysMutex` 一把互斥锁（无多锁嵌套死锁可能）；无任何 ISR 调用 Mutex；无任何非 `HmiTask` 任务调用 `lv_*`（已通过两轮独立评审确认）。
+- [x] **边界条件审查**：KTH2-R 负温度补码（如 `-21.7 °C`）、TCP 粘包/半包、CAN 发送邮箱满、TF 卡拔出/未插卡、Flash 全 `0xFF` 首次启动均有明确处理分支（已随 `AT-01`~`AT-10` 实机验收确认）。
 
 ### 7.3 推荐分阶段增量编码与联调路线（防返工）
 
