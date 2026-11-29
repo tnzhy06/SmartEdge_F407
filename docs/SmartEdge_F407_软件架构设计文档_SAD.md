@@ -5,8 +5,8 @@
 | 项目 | 内容 |
 | --- | --- |
 | **文档编号** | `SE-F407-SAD-001` |
-| **文档版本** | `V2.4` |
-| **文档状态** | 基线定稿（M5 实测同步） |
+| **文档版本** | `V2.5` |
+| **文档状态** | 基线同步（v1.0.0 全量实测对齐） |
 | **项目定位** | 大学生嵌入式综合学习与实战开发项目（简洁清晰、零过度设计、直接贴合 STM32CubeMX 工程落地） |
 | **工程根目录** | `D:\SmartEdge_F407`（直接作为 STM32CubeMX 工程根目录，所有文件延续 CubeMX 风格） |
 | **关联文档** | [SmartEdge_F407 软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001`）<br>[SmartEdge_F407 硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001`）<br>[SmartEdge_F407 软件详细设计文档（SDD）](./SmartEdge_F407_软件详细设计文档_SDD.md)（`SE-F407-SDD-001`） |
@@ -22,6 +22,7 @@
 | `V2.2` | 2026-11-28 | 同步 M3 阶段 `AppState_t` 新增 `can_online` 在线标志字段，准确反映 CAN2 心跳在线状态。 |
 | `V2.3` | 2026-11-29 | 同步 M4 阶段实测落地细节：默认静态网段适配实际局域网 `192.168.31.100/24`（网关 `192.168.31.1`）；记录 CubeMX FW_F4 V1.28.3 新版 HAL ETH + LwIP 2.1.2 实测内存裁剪（`MEM_SIZE=8192`、`PBUF_POOL_SIZE=11`、`TCPIP_THREAD_STACKSIZE=2560 B`、`INTERFACE_THREAD_STACK_SIZE=1400 B`、取消无锁 `EthLink` 线程由 `NetTask` 接管）、静态 IP 自动补配 DNS 与 SNTP `1 h` 重校周期。 |
 | `V2.4` | 2026-11-29 | 同步 M5 阶段实测落地细节：独立拆分 `bsp_wdt.h/.c`；在 `bsp_sdcard.c` 实现零竞态 RTOS SDIO DMA 块驱动（`s_sd_rtos_drv` + `osThreadFlagsWait` + `stm32f4xx_it.c` ISR 通知），彻底消除 CubeMX 裸机 `sd_diskio` 抢占丢信号与热插拔失效隐患；按二进制 `KiB` 精确更新 M5 内存预算；明确单工程形态下 Modbus `0x01F0` 校验行为与 CLI `ota enter` / `app_pm` 协调机制。 |
+| `V2.5` | 2026-11-29 | 随 `v1.0.0` 基线清理细节残影：同步 3.1 节满配堆余量（`7,120 B`）、细化 3.2 节 `.ccmram` LMA 与纯代码 Flash 体积及后续 OTA `(NOLOAD)` 演进说明、更新 6.1 节 `MX_LWIP_Init()` 实测定案。 |
 
 ---
 
@@ -182,7 +183,7 @@ D:\SmartEdge_F407\
 | `LogTask` | `osPriorityBelowNormal` | `768` (`3072 B`) | `StartLogTask` → `App_LogTask()` | `PD3` 热插拔、FatFs 按日写 CSV 并立即 `f_sync()` | 不监督（防卡死拖垮） |
 | `CliTask` | `osPriorityLow` | `512` (`2048 B`) | `StartCliTask` → `App_CliTask()` | USART1 调试命令解析、故障与任务卡死注入 | 不监督 |
 
-*(注：LwIP 初始化时还会自动创建 `tcpip_thread` [`2560 B` 栈，优先级 `32 = osPriorityAboveNormal`] 和 `EthIf` 接收线程 [`1400 B` 栈]，取消 CubeMX 默认的无锁 `EthLink` 线程而由 `NetTask` 统一管理链路轮询，系统满配共运行 10 个线程；M4 实测 FreeRTOS 堆剩余约 `11.4 KB`。)*
+*(注：LwIP 初始化时还会自动创建 `tcpip_thread` [`2560 B` 栈，优先级 `32 = osPriorityAboveNormal`] 和 `EthIf` 接收线程 [`1400 B` 栈]，取消 CubeMX 默认的无锁 `EthLink` 线程而由 `NetTask` 统一管理链路轮询，系统满配共运行 10 个线程；M5 满配实测 FreeRTOS 堆剩余约 `7.0 KiB` [`7,120 B`]。)*
 
 #### 同步与通信对象清单（CubeMX GUI 创建）
 
@@ -202,7 +203,7 @@ D:\SmartEdge_F407\
 | --- | :---: | :---: | :---: | --- |
 | **主 RAM** (`0x2000_0000`) | `128.0 KiB` (`131,072 B`) | `114.4 KiB` (`117,104 B`, M5 Debug 实测；Release `114.3 KiB`) | **`13.6 KiB` (`10.7%`)** | FreeRTOS `ucHeap` (`36.0 KiB`，M5 运行态剩余堆 `7,120 B`) + **LVGL SPI2 DMA 双部分刷屏缓冲** (`25.0 KiB`) + CubeMX 新版 ETH 零拷贝 `RX_POOL` (`18.4 KiB`) + LwIP `MEM_SIZE` (`8.0 KiB`) & `PBUF_POOL` (`~6.5 KiB`) + FatFs (`SDFatFS`/`SDFile`/`s_sd_scratch`) 与其余协议/DMA/静态区 (`~20.5 KiB`) |
 | **CCMRAM** (`0x1000_0000`) | `64.0 KiB` (`65,536 B`) | `48.7 KiB` (`49,880 B`) | **`15.3 KiB` (`23.9%`)** | 仅放两处纯 CPU 数据（加 `__attribute__((section(".ccmram")))`）：<br>1. LVGL v9 动态内存池 `g_lvgl_mem[48 * 1024]`（`48.0 KiB`，通过 `LV_MEM_POOL_ALLOC` 绑定）<br>2. 历史趋势环形数组 `g_trend`（`120` 点温湿度/转速，`724 B`） |
-| **Flash 代码区** (`0x0800_0000` 起) | `896.0 KiB` (Sector 0–10) | `472.9 KiB` Debug / `384.1 KiB` Release | **`> 423 KiB`** | 全量 M1–M5 代码 + LwIP + FatFs + LVGL 内置英文字体（`Montserrat` 12/14/16/24），不引入外部字库，与末尾 Sector 11 距离充裕 |
+| **Flash 代码区** (`0x0800_0000` 起) | `896.0 KiB` (Sector 0–10) | `472.9 KiB` Debug / `384.1 KiB` Release<br>（纯代码/常量：`424.2 KiB` / `335.4 KiB`） | **`> 423 KiB`** | 全量 M1–M5 代码 + LwIP + FatFs + LVGL 内置英文字体（`Montserrat` 12/14/16/24）。CubeMX 默认 `.ld` 将 `.ccmram` 设为 `AT> FLASH` 计入 `48.7 KiB` LMA 占位；后续切入 Bootloader + `384 KB` OTA 运行槽时，在独立链接脚本中将 `.ccmram` 标为 `(NOLOAD)` 即可使 Release 镜像回落至 `335.4 KiB`（留有 `~48.6 KiB` 裕量） |
 | **Flash 配置区** (`Sector 11`, `0x080E_0000`) | `128 KB` | `128 B` 有效结构体 | 独立扇区 | 存放 `AppConfig_t` 掉电参数（阈值、触摸校准、网络配置、背光） |
 
 > **核心防坑说明**：STM32F407 的 `CCMRAM` 无法被 DMA 访问。采用上述策略后，**所有任务栈、FatFs、LwIP、ETH、SPI2 刷屏缓冲、USART 缓冲全在默认 128 KB 主 RAM 中**，只有 LVGL 内部对象堆与趋势数组在 `.ccmram`，从根源杜绝 DMA 访问 CCMRAM 报错。
@@ -383,7 +384,7 @@ flowchart TD
     E --> F["defaultTask 调 MX_LWIP_Init() 并等待5核心任务预热后启封 IWDG(~4s)\nLogTask 挂载 0:/logs 写入首条 BOOT 日志，系统正常运行"]
 ```
 
-*(注：CubeMX 默认把 `MX_LWIP_Init()` 放在 `StartDefaultTask` 中初始化，建议移至 `NetTask` 启动开头执行或保留在 `defaultTask` 首次进入循环前执行，确保 LwIP 在调度器启动后再初始化且不阻塞看门狗启动。)*
+*(注：沿用 CubeMX 在 `StartDefaultTask` 首次进入循环前调用非阻塞 `MX_LWIP_Init()`（`USER CODE 3` 停用默认 DHCP 并置位 `Bsp_EthMarkLwipReady()`），随后 `defaultTask` 预热 5 核心任务后再启封 IWDG，网卡配置与链路热插拔统一交由 `NetTask` 在 `LOCK_TCPIP_CORE()` 保护下接管。)*
 
 ### 6.2 扩展预留设计（简洁实用）
 
