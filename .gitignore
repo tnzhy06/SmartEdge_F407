@@ -23,6 +23,7 @@ compile_commands.json
 *.lib
 *.elf
 *.bin
+*.ota
 *.hex
 *.srec
 *.map
