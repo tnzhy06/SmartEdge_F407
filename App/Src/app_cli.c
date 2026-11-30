@@ -1,9 +1,9 @@
 /**
  * @file    app_cli.c
- * @brief   串口调试命令行任务（CliTask）M4 阶段实现
- * @date    2026-11-28
+ * @brief   串口调试命令行任务（CliTask）：系统诊断、总线、网络、日志、看门狗与 OTA 命令实现
+ * @date    2026-11-30
  * @note    依赖 bsp_uart_cli、bsp_sys、bsp_eth、app_data、app_cfg、app_hmi、app_fansim、
- *          app_net、app_modbus_tcp 与 FreeRTOS 栈统计接口
+ *          app_net、app_modbus_tcp、app_logger、app_monitor、app_ota 与 FreeRTOS 栈统计接口
  */
 
 #include "app_cli.h"
@@ -154,7 +154,7 @@ static void CmdHelp(void)
   Bsp_CliPrintf("  touch cal                         - Launch 4-point touch calibration\r\n");
   Bsp_CliPrintf("  cfg save                          - Flush config to Sector 11 now\r\n");
   Bsp_CliPrintf("  cfg reset                         - Restore default config & save\r\n");
-  Bsp_CliPrintf("  ota enter                         - Safe stop, flush TF/CFG, set DR2 & reboot\r\n");
+  Bsp_CliPrintf("  ota [status|confirm|enter]        - Show OTA state, confirm or enter Boot\r\n");
   Bsp_CliPrintf("  reboot                            - Trigger software reset (SW)\r\n");
 }
 
@@ -816,6 +816,129 @@ static void CmdWdt(const char *args)
 }
 
 /**
+ * @brief  处理 "ota [status|confirm|enter]" 命令：查询双槽状态、手动确认试运行或安全切入 Bootloader
+ * @param[in] args 命令参数子串（NULL 表示默认 status）
+ */
+static void CmdOta(const char *args)
+{
+  if ((args == NULL) || (strcmp(args, "status") == 0))
+  {
+    OtaMetaRecord_t meta;
+    uint8_t maj = 0U;
+    uint8_t min = 0U;
+    uint8_t pat = 0U;
+
+    AppOta_GetRunningVersion(&maj, &min, &pat);
+    Bsp_CliPrintf("---- OTA Dual-Slot Status ----\r\n");
+    Bsp_CliPrintf(" Build  : %s | Running=v%u.%u.%u | Modbus(0x01F0)=%u | Owner=%s\r\n",
+                  (AppOta_IsOtaBuild() != 0U) ? "OTA-SLOT-A (VTOR=0x08020200)"
+                                              : "SINGLE-APP (0x08000000)",
+                  (unsigned int)maj, (unsigned int)min, (unsigned int)pat,
+                  (unsigned int)AppOta_GetModbusStatusWord(),
+                  AppOta_OwnerStr(AppOta_GetActiveOwner()));
+
+    if (AppOta_IsOtaBuild() == 0U)
+    {
+      /* 单工程直烧模式下 0x0800C000..0x0807FFFF 为自身代码段，跳过无意义扫描 */
+      Bsp_CliPrintf(" Meta   : N/A (single-app direct flash mode)\r\n");
+      Bsp_CliPrintf(" Slot A : N/A | Slot B : N/A\r\n");
+      return;
+    }
+
+    {
+      uint8_t has_meta = AppOta_ReadMeta(&meta);
+      Bsp_CliPrintf(" Meta   : %s | seq=%lu | state=%s | attempts=%u/%u | src=%s | err=%s\r\n",
+                    (has_meta != 0U) ? "VALID" : "EMPTY",
+                    (unsigned long)meta.seq,
+                    OtaMeta_StateStr(meta.state),
+                    (unsigned int)meta.boot_attempts,
+                    (unsigned int)OTA_MAX_BOOT_ATTEMPTS,
+                    OtaMeta_SourceStr(meta.last_source),
+                    OtaMeta_ErrStr(meta.last_err));
+    }
+
+    /* 校验通过后直接读取 Flash 只读镜像头（零栈拷贝，保护 CliTask 2 KB 栈高水位） */
+    if (AppOta_VerifySlot(OTA_FLASH_SLOT_A_ADDR, NULL) != 0U)
+    {
+      const OtaImageHeader_t *hdr_a = (const OtaImageHeader_t *)OTA_FLASH_SLOT_A_ADDR;
+      Bsp_CliPrintf(" Slot A : VALID v%u.%u.%u | %lu B | git=%.15s | sha=%02X%02X%02X%02X...\r\n",
+                    (unsigned int)hdr_a->fw_major, (unsigned int)hdr_a->fw_minor,
+                    (unsigned int)hdr_a->fw_patch, (unsigned long)hdr_a->image_size,
+                    hdr_a->git_rev,
+                    (unsigned int)hdr_a->image_sha256[0], (unsigned int)hdr_a->image_sha256[1],
+                    (unsigned int)hdr_a->image_sha256[2], (unsigned int)hdr_a->image_sha256[3]);
+    }
+    else
+    {
+      Bsp_CliPrintf(" Slot A : NO_OTA_HDR / INVALID\r\n");
+    }
+
+    if (AppOta_GetActiveOwner() != OTA_OWNER_NONE)
+    {
+      Bsp_CliPrintf(" Slot B : DOWNLOADING (owner=%s)\r\n",
+                    AppOta_OwnerStr(AppOta_GetActiveOwner()));
+    }
+    else if (AppOta_VerifySlot(OTA_FLASH_SLOT_B_ADDR, NULL) != 0U)
+    {
+      const OtaImageHeader_t *hdr_b = (const OtaImageHeader_t *)OTA_FLASH_SLOT_B_ADDR;
+      if (AppOta_GetActiveOwner() != OTA_OWNER_NONE)
+      {
+        Bsp_CliPrintf(" Slot B : DOWNLOADING (owner=%s)\r\n",
+                      AppOta_OwnerStr(AppOta_GetActiveOwner()));
+      }
+      else
+      {
+        Bsp_CliPrintf(" Slot B : VALID v%u.%u.%u | %lu B | git=%.15s | sha=%02X%02X%02X%02X...\r\n",
+                      (unsigned int)hdr_b->fw_major, (unsigned int)hdr_b->fw_minor,
+                      (unsigned int)hdr_b->fw_patch, (unsigned long)hdr_b->image_size,
+                      hdr_b->git_rev,
+                      (unsigned int)hdr_b->image_sha256[0], (unsigned int)hdr_b->image_sha256[1],
+                      (unsigned int)hdr_b->image_sha256[2], (unsigned int)hdr_b->image_sha256[3]);
+      }
+    }
+    else
+    {
+      Bsp_CliPrintf(" Slot B : EMPTY / INVALID\r\n");
+    }
+    return;
+  }
+
+  if (strcmp(args, "confirm") == 0)
+  {
+    AppErr_t err = AppOta_ConfirmRunningImage();
+    if (err == APP_OK)
+    {
+      Bsp_CliPrintf("OTA running image confirmed.\r\n");
+    }
+    else if (err == APP_ERR_PERM)
+    {
+      OtaMetaRecord_t meta;
+      (void)AppOta_ReadMeta(&meta);
+      Bsp_CliPrintf("OTA confirm skipped: current meta state is %s (not TRIAL_BOOT).\r\n",
+                    OtaMeta_StateStr(meta.state));
+    }
+    else
+    {
+      Bsp_CliPrintf("OTA confirm failed (err=%d).\r\n", (int)err);
+    }
+    return;
+  }
+
+  if (strcmp(args, "enter") == 0)
+  {
+    /* 经单临界区原子入口申请停机，杜绝与下载会话或 Modbus 200 ms ACK 窗口发生 TOCTOU 竞态 */
+    if (AppOta_TryShutdownAndReboot(1U) != APP_OK)
+    {
+      Bsp_CliPrintf("Error: OTA session active (%s) or reboot already pending.\r\n",
+                    AppOta_OwnerStr(AppOta_GetActiveOwner()));
+    }
+    return;
+  }
+
+  Bsp_CliPrintf("Usage: ota [status|confirm|enter]\r\n");
+}
+
+/**
  * @brief  解析并分发单行串口命令（自动裁剪首尾空白字符）
  * @param[in,out] line 已去除首尾换行符的可修改命令字符串
  */
@@ -881,9 +1004,13 @@ static void DispatchLine(char *line)
   {
     CmdWdt(line + 4U);
   }
-  else if (strcmp(line, "ota enter") == 0)
+  else if (strcmp(line, "ota") == 0)
   {
-    App_OtaRequestUpgrade();
+    CmdOta(NULL);
+  }
+  else if (strncmp(line, "ota ", 4U) == 0)
+  {
+    CmdOta(line + 4U);
   }
   else if (strncmp(line, "fault ", 6U) == 0)
   {

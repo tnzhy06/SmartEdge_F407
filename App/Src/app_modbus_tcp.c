@@ -1,7 +1,7 @@
 /**
  * @file    app_modbus_tcp.c
- * @brief   轻量级 Modbus TCP 从站协议解析、异常映射与原子寄存器读写实现
- * @date    2026-11-29
+ * @brief   轻量级 Modbus TCP 从站协议解析、异常映射、原子寄存器读写与 0x01F0 OTA 控制字实现
+ * @date    2026-11-30
  * @note    严格遵守 SRS 4.4 节地址布局与 SDD 5.4 节 / DR-07 防坑要求：
  *          - 只读状态区 0x0000..0x000B（支持 0x04 输入寄存器与 0x03 保持寄存器镜像读取）
  *          - 读写控制区 0x0100..0x0105 与 OTA 预留字 0x01F0（支持 0x03 / 0x06 / 0x10）
@@ -11,6 +11,7 @@
 
 #include "app_modbus_tcp.h"
 #include "app_data.h"
+#include "app_ota.h"
 #include "bsp_uart_cli.h"
 #include "cmsis_compiler.h"
 #include <stddef.h>
@@ -246,7 +247,7 @@ static uint8_t ReadSingleReg(const AppState_t *snap, uint16_t addr, uint16_t *va
       *val = (uint16_t)snap->backlight_pct;
       return 1U;
     case REG_OTA_CTRL:
-      *val = 0U;
+      *val = AppOta_GetModbusStatusWord();
       return 1U;
     default:
       return 0U;
@@ -433,12 +434,24 @@ static uint16_t HandleWriteSingle(const uint8_t *req, uint16_t req_len,
 
   if (addr == REG_OTA_CTRL)
   {
-    if (val == REG_OTA_MAGIC)
+    if (val != REG_OTA_MAGIC)
     {
-      Bsp_CliPrintf("[MODBUS] OTA control word 0xA55A verified (stub active; use CLI 'ota enter' to reboot).\r\n");
+      return BuildException(req, MB_FC_WRITE_SINGLE, MB_EXC_ILLEGAL_VAL, resp, resp_max);
+    }
+    if (AppOta_IsOtaBuild() != 0U)
+    {
+      /* OTA 模式下先返回标准 0x06 写成功应答帧，再由 defaultTask 延迟 200 ms 安全切入 Bootloader */
+      if (AppOta_ScheduleReboot(1U) == APP_OK)
+      {
+        Bsp_CliPrintf("[MODBUS] OTA 0xA55A accepted, entering Bootloader in 200 ms.\r\n");
+        memcpy(resp, req, 12U);
+        RecordStatOk(MB_FC_WRITE_SINGLE);
+        return 12U;
+      }
       return BuildException(req, MB_FC_WRITE_SINGLE, MB_EXC_SLAVE_FAIL, resp, resp_max);
     }
-    return BuildException(req, MB_FC_WRITE_SINGLE, MB_EXC_ILLEGAL_VAL, resp, resp_max);
+    Bsp_CliPrintf("[MODBUS] OTA 0xA55A verified (single-app build; use CLI 'ota enter').\r\n");
+    return BuildException(req, MB_FC_WRITE_SINGLE, MB_EXC_SLAVE_FAIL, resp, resp_max);
   }
 
   memset(&batch, 0, sizeof(batch));
@@ -505,16 +518,35 @@ static uint16_t HandleWriteMulti(const uint8_t *req, uint16_t req_len,
 
   end_addr = (uint32_t)start + (uint32_t)qty - 1UL;
 
-  /* 单独处理 0x01F0 OTA 预留控制字 */
+  /* 单独处理 0x01F0 OTA 控制字 */
   if ((start == REG_OTA_CTRL) && (end_addr == REG_OTA_CTRL))
   {
     uint16_t val = ReadBe16(&req[13]);
-    if (val == REG_OTA_MAGIC)
+    if (val != REG_OTA_MAGIC)
     {
-      Bsp_CliPrintf("[MODBUS] OTA control word 0xA55A verified via 0x10 (stub active; use CLI 'ota enter').\r\n");
+      return BuildException(req, MB_FC_WRITE_MULTI, MB_EXC_ILLEGAL_VAL, resp, resp_max);
+    }
+    if (AppOta_IsOtaBuild() != 0U)
+    {
+      if (AppOta_ScheduleReboot(1U) == APP_OK)
+      {
+        Bsp_CliPrintf("[MODBUS] OTA 0xA55A accepted via 0x10, entering Bootloader.\r\n");
+        resp[0] = req[0];
+        resp[1] = req[1];
+        resp[2] = 0x00U;
+        resp[3] = 0x00U;
+        WriteBe16(&resp[4], 6U);
+        resp[6] = req[6];
+        resp[7] = MB_FC_WRITE_MULTI;
+        WriteBe16(&resp[8], start);
+        WriteBe16(&resp[10], qty);
+        RecordStatOk(MB_FC_WRITE_MULTI);
+        return 12U;
+      }
       return BuildException(req, MB_FC_WRITE_MULTI, MB_EXC_SLAVE_FAIL, resp, resp_max);
     }
-    return BuildException(req, MB_FC_WRITE_MULTI, MB_EXC_ILLEGAL_VAL, resp, resp_max);
+    Bsp_CliPrintf("[MODBUS] OTA control word 0xA55A verified via 0x10 (single-app build).\r\n");
+    return BuildException(req, MB_FC_WRITE_MULTI, MB_EXC_SLAVE_FAIL, resp, resp_max);
   }
 
   if ((start < REG_RW_START) || (end_addr > REG_RW_END))

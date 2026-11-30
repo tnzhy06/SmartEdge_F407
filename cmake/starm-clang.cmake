@@ -70,8 +70,13 @@ elseif(STARM_TOOLCHAIN_CONFIG STREQUAL "STARM_PICOLIBC")
 
 endif()
 
-# 使用独立维护的 SmartEdge_F407_FLASH.ld（.ccmram 标为 NOLOAD，不占 Flash 加载体积，且免受 CubeMX 重生成覆盖）
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -T \"${CMAKE_SOURCE_DIR}/cmake/SmartEdge_F407_FLASH.ld\"")
+if(SMARTEDGE_OTA_APP)
+    set(SMARTEDGE_LD_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/SmartEdge_F407_OTA_APP.ld")
+else()
+    set(SMARTEDGE_LD_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/SmartEdge_F407_FLASH.ld")
+endif()
+# 根据 SMARTEDGE_OTA_APP 选择单工程直烧脚本或 OTA Slot A (0x0802_0200) 脚本
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -T \"${SMARTEDGE_LD_SCRIPT}\"")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-Map=${CMAKE_PROJECT_NAME}.map -Wl,--gc-sections")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -z noexecstack")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--print-memory-usage ")

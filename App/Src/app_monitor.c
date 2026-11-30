@@ -1,7 +1,7 @@
 /**
  * @file    app_monitor.c
- * @brief   系统监控与 5 核心任务 IWDG 心跳监督（defaultTask）M5 完整实现
- * @date    2026-11-29
+ * @brief   系统监控、5 核心任务 IWDG 心跳监督与 OTA 试运行自动确认/延迟重启轮询（defaultTask）
+ * @date    2026-11-30
  * @note    严格遵循 SRS FR-DIAG-002~004 与 SDD 6.1 节 / DR-01 / DR-04 防坑设计：
  *          - 调度器与 5 大核心任务热身就绪后再启动 IWDG（~4.0 s），规避启动阶段误复位；
  *          - 连续 2 秒检测到核心任务失联即写 RTC_BKP_DR3 = 0xA5000000 | missing 并停止喂狗；
@@ -33,6 +33,9 @@
 
 /** @brief 开机等待 5 核心任务首次心跳就绪的最长热身时限（单位：ms） */
 #define MONITOR_WARMUP_MAX_MS 1500U
+
+/** @brief TRIAL_BOOT 试运行固件自动确认所需的连续全任务健康秒数（单位：秒） */
+#define MONITOR_OTA_CONFIRM_SEC 15U
 
 /** @brief 允许注入卡死的全部有效位掩码（5 核心任务 + defaultTask 本身） */
 #define MONITOR_VALID_HANG_MASK (HB_MASK_ALL | HB_BIT_MONITOR)
@@ -147,14 +150,26 @@ static void PrintBootBanner(uint8_t ota_handoff)
 {
   BspDateTime_t dt = {0};
   AppErr_t rtc_err;
+  OtaMetaRecord_t ota_meta;
+  uint8_t fw_maj = 0U;
+  uint8_t fw_min = 0U;
+  uint8_t fw_pat = 0U;
   char hung_str[32];
 
   AppData_GetSnapshot(&s_mon_snap);
   AppCfg_GetCurrent(&s_mon_cfg);
+  AppOta_GetRunningVersion(&fw_maj, &fw_min, &fw_pat);
+  if (AppOta_IsOtaBuild() != 0U)
+  {
+    (void)AppOta_ReadMeta(&ota_meta);
+  }
   rtc_err = Bsp_RtcGetDateTime(&dt);
 
   Bsp_CliPrintf("\r\n========================================\r\n");
-  Bsp_CliPrintf(" SmartEdge_F407 [M5: SDIO Log + IWDG + Full]\r\n");
+  Bsp_CliPrintf(" SmartEdge_F407 v%u.%u.%u [%s | OTA=%s]\r\n",
+                (unsigned int)fw_maj, (unsigned int)fw_min, (unsigned int)fw_pat,
+                (AppOta_IsOtaBuild() != 0U) ? "OTA-SLOT-A" : "SINGLE-APP",
+                (AppOta_IsOtaBuild() != 0U) ? OtaMeta_StateStr(ota_meta.state) : "N/A");
   Bsp_CliPrintf(" Reset Reason : %s (code=%u, hung=0x%02X [%s])\r\n",
                 Bsp_SysResetReasonStr((ResetReason_t)s_mon_snap.reset_reason),
                 (unsigned int)s_mon_snap.reset_reason,
@@ -209,10 +224,13 @@ void App_MonitorTask(void)
   uint8_t miss_cnt = 0U;
   uint8_t wdt_halted = 0U;
   uint8_t ota_handoff = 0U;
+  uint8_t ota_trial_pending = 0U;
+  uint32_t ota_healthy_sec = 0UL;
   char boot_tag[28];
 
-  /* 检查并清除上次软复位前可能写入的 OTA 交接请求标志 */
+  /* 检查并清除上次软复位前可能写入的 OTA 交接请求标志，并判断本次是否处于 TRIAL_BOOT 试运行 */
   ota_handoff = AppOta_ConsumeBootFlag();
+  ota_trial_pending = AppOta_IsTrialPending();
 
   /* 稍等 200 ms 让串口适配器、CliTask 与显示初始化稳定后再打印开机横幅 */
   (void)osDelay(200U);
@@ -256,6 +274,9 @@ void App_MonitorTask(void)
   for (;;)
   {
     (void)osDelay(MONITOR_LOOP_MS);
+
+    /* 优先轮询来自 Modbus 0x01F0 或以太网 OTA 的延迟安全重启排期（预留 200 ms 发送 TCP ACK） */
+    AppOta_PollDeferredReboot();
 
     /* 卡死测试钩子：若注入 monitor 卡死，写 DR3 后停止喂狗等待硬件 ~4 s 复位 */
     AppMonitor_CheckHang(HB_BIT_MONITOR);
@@ -303,9 +324,34 @@ void App_MonitorTask(void)
         }
       }
 
-      /* 仅在未进入看门狗停喂态时轮询 2 s 防抖配置写盘（防写盘双喂狗延迟受控卡死演示） */
-      if (wdt_halted == 0U)
+      /* 仅在未进入看门狗停喂态且未进入 OTA 停机序列时，轮询试运行自确认与 2 s 防抖配置写盘 */
+      if ((wdt_halted == 0U) && (AppOta_IsShuttingDown() == 0U))
       {
+        /* OTA 试运行自动确认：5 核心任务连续健康运行满 15 s 且无心跳缺席即锁定为 CONFIRMED */
+        if (ota_trial_pending != 0U)
+        {
+          if ((snap_hb & HB_MASK_ALL) == HB_MASK_ALL)
+          {
+            ota_healthy_sec++;
+            if (ota_healthy_sec >= MONITOR_OTA_CONFIRM_SEC)
+            {
+              AppErr_t cerr = AppOta_ConfirmRunningImage();
+              if ((cerr == APP_OK) || (cerr == APP_ERR_PERM))
+              {
+                ota_trial_pending = 0U;
+              }
+              else
+              {
+                ota_healthy_sec = 0UL;
+              }
+            }
+          }
+          else
+          {
+            ota_healthy_sec = 0UL;
+          }
+        }
+
         (void)AppCfg_PollSave();
       }
 

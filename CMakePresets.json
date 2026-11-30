@@ -6,7 +6,7 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
-		    "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+            "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
             "cacheVariables": {
             }
         },
@@ -14,14 +14,32 @@
             "name": "Debug",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug"
+                "CMAKE_BUILD_TYPE": "Debug",
+                "SMARTEDGE_OTA_APP": "OFF"
             }
         },
         {
             "name": "Release",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "SMARTEDGE_OTA_APP": "OFF"
+            }
+        },
+        {
+            "name": "OTA-Debug",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "SMARTEDGE_OTA_APP": "ON"
+            }
+        },
+        {
+            "name": "OTA-Release",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "SMARTEDGE_OTA_APP": "ON"
             }
         }
     ],
@@ -33,6 +51,14 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "OTA-Debug",
+            "configurePreset": "OTA-Debug"
+        },
+        {
+            "name": "OTA-Release",
+            "configurePreset": "OTA-Release"
         }
     ]
 }
