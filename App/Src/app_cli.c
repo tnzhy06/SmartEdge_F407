@@ -16,6 +16,7 @@
 #include "app_monitor.h"
 #include "app_net.h"
 #include "app_ota.h"
+#include "app_ota_net.h"
 #include "bsp_can.h"
 #include "bsp_eth.h"
 #include "bsp_rs485.h"
@@ -374,17 +375,19 @@ static void CmdBusDiag(void)
 }
 
 /**
- * @brief  打印 ETH PHY/MAC 底层寄存器、LwIP IP/DNS、Modbus TCP 统计与 SNTP 状态
+ * @brief  打印 ETH PHY/MAC 底层寄存器、LwIP IP/DNS、Modbus TCP、OTA TCP 与 SNTP 状态
  */
 static void PrintNetDiag(void)
 {
   BspEthDiag_t eth;
   AppNetStatus_t net;
   ModbusTcpStats_t mb;
+  OtaNetStats_t ota_net;
 
   Bsp_EthGetDiag(&eth);
   AppNet_GetStatus(&net);
   ModbusTcp_GetStats(&mb);
+  AppOtaNet_GetStats(&ota_net);
 
   Bsp_CliPrintf("---- Network & Ethernet Diag (M4) ----\r\n");
   Bsp_CliPrintf(" PHY    : Ready=%u Addr=%u ID1=0x%04X Link=%s PA4=%u\r\n",
@@ -420,6 +423,11 @@ static void PrintNetDiag(void)
                 (unsigned int)net.active_clients, (unsigned int)APP_NET_MAX_CLIENTS,
                 (unsigned long)mb.rx_ok_cnt, (unsigned long)mb.exc_cnt,
                 (unsigned long)mb.drop_cnt, (unsigned int)mb.last_fc, (unsigned int)mb.last_exc);
+  Bsp_CliPrintf(" OTA    : Port=%u Listen=%u Client=%u Session=%u (%lu/%lu B) | Rx=%lu Err=%lu\r\n",
+                (unsigned int)APP_OTA_NET_PORT, (unsigned int)ota_net.listen_ready,
+                (unsigned int)ota_net.client_connected, (unsigned int)ota_net.session_active,
+                (unsigned long)ota_net.bytes_written, (unsigned long)ota_net.total_size,
+                (unsigned long)ota_net.rx_frames, (unsigned long)ota_net.err_frames);
   if (net.cfg_ntp_ip != 0UL)
   {
     Bsp_CliPrintf(" SNTP   : Run=%u Synced=%u Cnt=%lu | Custom=%u.%u.%u.%u (LAN)\r\n",
