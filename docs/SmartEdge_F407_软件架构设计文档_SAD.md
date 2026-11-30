@@ -43,7 +43,7 @@
 | :---: | --- | --- |
 | 1 | **构建与目录** | CubeMX 原生 CMake 导出 + ARM GCC (VS Code)，纯 C11；根目录 `D:\SmartEdge_F407` 下新增 `BSP/(Inc,Src)`、`App/(Inc,Src)`，LVGL 放 `Middlewares/Third_Party/lvgl/` |
 | 2 | **中间件与协议** | CubeMX 自动生成 **FreeRTOS (CMSIS-RTOS v2)**、**LwIP (BSD Socket)**、**FatFs**；Modbus RTU 主站与 Modbus TCP 从站采用**自研轻量 C 模块** |
-| 3 | **RAM 内存策略** | 直接沿用 CubeMX 默认 `.ld`（`128 KB` 主 RAM + `64 KB` CCMRAM）：仅把 **LVGL v9 内部内存池（48 KB）和趋势数组**放 `.ccmram`，其余 FreeRTOS 堆、LwIP、FatFs、ETH 与刷屏缓冲全部留默认 `128 KB` 主 RAM |
+| 3 | **RAM 内存策略** | 保持 CubeMX 默认 `STM32F407xx_FLASH.ld` 不动，构建时链接独立维护的 `cmake/SmartEdge_F407_FLASH.ld`（`128 KB` 主 RAM + `64 KB` CCMRAM，`.ccmram` 标为 `NOLOAD` 不占 Flash 加载体积）：仅把 **LVGL v9 内部内存池（48 KB）和趋势数组**放 `.ccmram`，其余 FreeRTOS 堆、LwIP、FatFs、ETH 与刷屏缓冲全部留默认 `128 KB` 主 RAM |
 | 4 | **任务创建与通信** | 全部业务任务、互斥锁、队列均在 **CubeMX FreeRTOS 界面配置生成**（`Core/Src/freertos.c`），任务入口调用 `App/Src/` 业务函数；数据共享采用 **全局结构体 `g_sys` + 1 把 `sysMutex` + 带校验的短锁读写函数**，省去复杂 RPC 命令信号量 |
 | 5 | **自动调速与协议** | 自动滞回 + **温差线性调速**（`T_start` 起 `1200–3000 RPM`，滞回维持 `1000 RPM`，失效安全降级 `1500 RPM`）；CAN 4 帧标准协议（`0x101/0x201/0x202/0x701` @ `500 kbps`）；Modbus TCP 端口 `502`，默认静态 IP（`192.168.31.100/24`，网关 `192.168.31.1`，支持 CLI 改网段与切 DHCP），自动模式拒写手动启停返回异常码 `0x04` |
 | 6 | **本地触控 HMI** | 横屏 **`320 × 240`** + **纯英文界面**（仅启用 LVGL 内置 `Montserrat` 字体，不引入外部/中文字库）+ 主 RAM 双部分刷屏缓冲（`2 × 12.5 KB = 25 KB`）走 SPI2 DMA 异步刷新 + XPT2046 4 点校准 |
@@ -106,8 +106,9 @@ D:\SmartEdge_F407\
 ├── SmartEdge_F407.ioc                 # STM32CubeMX 工程配置文件
 ├── CMakeLists.txt                     # CubeMX 生成的根 CMakeLists（在 USER CODE 区追加 BSP/App/lvgl）
 ├── CMakePresets.json                  # CubeMX 生成的 CMake 构建预设（Debug / Release）
-├── STM32F407xx_FLASH.ld               # CubeMX 默认链接脚本（直接使用，无需修改）
+├── STM32F407xx_FLASH.ld               # CubeMX 自动维护的默认链接脚本（保留不手改）
 ├── cmake/
+│   ├── SmartEdge_F407_FLASH.ld        # ★ 独立维护的链接脚本（.ccmram 标为 NOLOAD，不占 Flash）
 │   └── stm32cubemx/                   # CubeMX 自动维护的芯片与中间件构建清单
 ├── Core/                              # CubeMX 自动生成
 │   ├── Inc/                           # main.h, FreeRTOSConfig.h, stm32f4xx_hal_conf.h ...
@@ -197,13 +198,13 @@ D:\SmartEdge_F407\
 
 *(RS-485 与 CLI 串口收发事件直接使用 CMSIS-RTOS v2 轻量线程标志 `osThreadFlagsSet(SensorTaskHandle, ...)`，无需额外建队列或信号量。)*
 
-### 3.2 RAM 与 Flash 空间预算（直接沿用 CubeMX 默认 `.ld`）
+### 3.2 RAM 与 Flash 空间预算（独立链接脚本 `cmake/SmartEdge_F407_FLASH.ld`）
 
 | 存储区域 | 总容量 | 预估占用 | 剩余裕量 | 分配说明 |
 | --- | :---: | :---: | :---: | --- |
 | **主 RAM** (`0x2000_0000`) | `128.0 KiB` (`131,072 B`) | `114.4 KiB` (`117,104 B`, M5 Debug 实测；Release `114.3 KiB`) | **`13.6 KiB` (`10.7%`)** | FreeRTOS `ucHeap` (`36.0 KiB`，M5 运行态剩余堆 `7,120 B`) + **LVGL SPI2 DMA 双部分刷屏缓冲** (`25.0 KiB`) + CubeMX 新版 ETH 零拷贝 `RX_POOL` (`18.4 KiB`) + LwIP `MEM_SIZE` (`8.0 KiB`) & `PBUF_POOL` (`~6.5 KiB`) + FatFs (`SDFatFS`/`SDFile`/`s_sd_scratch`) 与其余协议/DMA/静态区 (`~20.5 KiB`) |
 | **CCMRAM** (`0x1000_0000`) | `64.0 KiB` (`65,536 B`) | `48.7 KiB` (`49,880 B`) | **`15.3 KiB` (`23.9%`)** | 仅放两处纯 CPU 数据（加 `__attribute__((section(".ccmram")))`）：<br>1. LVGL v9 动态内存池 `g_lvgl_mem[48 * 1024]`（`48.0 KiB`，通过 `LV_MEM_POOL_ALLOC` 绑定）<br>2. 历史趋势环形数组 `g_trend`（`120` 点温湿度/转速，`724 B`） |
-| **Flash 代码区** (`0x0800_0000` 起) | `896.0 KiB` (Sector 0–10) | `472.9 KiB` Debug / `384.1 KiB` Release<br>（纯代码/常量：`424.2 KiB` / `335.4 KiB`） | **`> 423 KiB`** | 全量 M1–M5 代码 + LwIP + FatFs + LVGL 内置英文字体（`Montserrat` 12/14/16/24）。CubeMX 默认 `.ld` 将 `.ccmram` 设为 `AT> FLASH` 计入 `48.7 KiB` LMA 占位；后续切入 Bootloader + `384 KB` OTA 运行槽时，在独立链接脚本中将 `.ccmram` 标为 `(NOLOAD)` 即可使 Release 镜像回落至 `335.4 KiB`（留有 `~48.6 KiB` 裕量） |
+| **Flash 代码区** (`0x0800_0000` 起) | `896.0 KiB` (Sector 0–10) | `424.2 KiB` Debug (`434,392 B`) / `335.4 KiB` Release (`343,472 B`) | **`> 471 KiB`** | 全量 M1–M5 代码 + LwIP + FatFs + LVGL 内置英文字体（`Montserrat` 12/14/16/24）。通过 `cmake/SmartEdge_F407_FLASH.ld` 将 `.ccmram` 标为 `(NOLOAD)`（去掉 `AT> FLASH`），彻底消除 `48.7 KiB` 零填充 Flash LMA；后续切入 `384 KB` OTA 运行槽时 Release 镜像已留有 `~48.6 KiB` 裕量 |
 | **Flash 配置区** (`Sector 11`, `0x080E_0000`) | `128 KB` | `128 B` 有效结构体 | 独立扇区 | 存放 `AppConfig_t` 掉电参数（阈值、触摸校准、网络配置、背光） |
 
 > **核心防坑说明**：STM32F407 的 `CCMRAM` 无法被 DMA 访问。采用上述策略后，**所有任务栈、FatFs、LwIP、ETH、SPI2 刷屏缓冲、USART 缓冲全在默认 128 KB 主 RAM 中**，只有 LVGL 内部对象堆与趋势数组在 `.ccmram`，从根源杜绝 DMA 访问 CCMRAM 报错。

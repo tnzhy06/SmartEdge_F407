@@ -126,3 +126,8 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
     # Add user defined libraries
 )
+
+# 声明链接脚本依赖，修改 SmartEdge_F407_FLASH.ld 后自动触发重新链接
+set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES
+    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/SmartEdge_F407_FLASH.ld"
+)

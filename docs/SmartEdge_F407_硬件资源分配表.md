@@ -88,8 +88,8 @@ flowchart LR
 ### 2.2 片内 Flash 分区规划（含 IAP/OTA 预留）
 
 > **规划原则**：STM32F407VGT6 共 12 个非均匀扇区（Sector 0–3 各 `16 KB`、Sector 4 为 `64 KB`、Sector 5–11 各 `128 KB`）。
-> - **v1.0.0 单工程落地（免改 CubeMX 默认链接脚本）**：主应用程序从 `0x0800_0000` 直烧运行（Release 纯代码/常量约 `335.4 KiB`，含默认 `.ld` 中 `.ccmram` LMA 约 `384.1 KiB`；Debug 约 `472.9 KiB`，占用 Sector 0–7），**掉电持久化配置直接存放在最后一个扇区 `Sector 11`（`0x080E_0000`, `128 KB`）**，与代码段相隔 >420 KiB 绝无覆盖风险。
-> - **后续 IAP/OTA 扩展演进规划**：引入 Bootloader 后可按下方目标分区边界启用双槽升级（独立 App 链接脚本将 App 偏移至 `0x0802_0000`、开启 `SCB->VTOR` 并将 `.ccmram` 标为 `NOLOAD` 释放 `48.7 KiB` Flash 占位，配置区仍保留在独立扇区 `Sector 11`）。
+> - **单工程落地（保留 CubeMX 默认链接脚本不动，独立维护 `cmake/SmartEdge_F407_FLASH.ld`）**：主应用程序从 `0x0800_0000` 直烧运行；`cmake/SmartEdge_F407_FLASH.ld` 将 `.ccmram` 标为 `(NOLOAD)`（去掉 `AT> FLASH`）释放 `48.7 KiB` 冗余 Flash 占位，实际 Flash 加载体积为 **Release `335.4 KiB`（`343,472 B`）/ Debug `424.2 KiB`（`434,392 B`）**，**掉电持久化配置直接存放在最后一个扇区 `Sector 11`（`0x080E_0000`, `128 KB`）**，与代码段相隔 >460 KiB 绝无覆盖风险。
+> - **后续 IAP/OTA 扩展演进规划**：引入 Bootloader 后可按下方目标分区边界启用双槽升级（将 App 链接起始地址偏移至 `0x0802_0000` 并开启 `SCB->VTOR`，Release 镜像已在 `384 KiB` Slot A 内留有 `~48.6 KiB` 裕量，配置区仍保留在独立扇区 `Sector 11`）。
 
 | 分区名称 | 扇区范围 | 起始地址 | 结束地址 | 容量 | 本阶段用途与后续 OTA 规划 |
 | --- | --- | --- | --- | :---: | --- |
@@ -102,7 +102,7 @@ flowchart LR
 
 ### 2.3 SRAM 与备份寄存器分配建议
 
-> **CubeMX 默认链接脚本适配原则**：直接使用 STM32CubeMX 自动生成的 `STM32F407xx_FLASH.ld`（`128 KB` 主 RAM + `64 KB` CCMRAM），无需手动切分 SRAM1/SRAM2，只需将纯 CPU 访问的大内存对象放 `.ccmram` 以腾出主 RAM 空间。
+> **链接脚本适配原则**：保持 STM32CubeMX 自动生成的 `STM32F407xx_FLASH.ld` 原样不动，由工具链文件指向独立维护的 `cmake/SmartEdge_F407_FLASH.ld`（`128 KB` 主 RAM + `64 KB` CCMRAM，且 `.ccmram` 标为 `NOLOAD` 不占 Flash 加载空间）；无需手动切分 SRAM1/SRAM2，只需将纯 CPU 访问的大内存对象放 `.ccmram` 以腾出主 RAM 空间。
 
 | 内存区域 | 地址范围 | 容量 | 推荐分配对象 | 硬件约束说明 |
 | --- | --- | :---: | --- | --- |
