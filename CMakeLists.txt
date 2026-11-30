@@ -62,8 +62,17 @@ target_compile_definitions(lvgl_lib PUBLIC
 target_compile_options(lvgl_lib PRIVATE -Os)
 target_link_libraries(lvgl_lib PUBLIC stm32cubemx)
 
-# 自研源码清单（按 M1-M5 阶段逐步追加，并对自研代码严格启用 -Wall -Wextra）
+# OTA 双槽运行模式与固件语义版本号配置（默认 OFF 保持单工程 0x0800_0000 直烧兼容）
+option(SMARTEDGE_OTA_APP "Build application for OTA Slot A (0x0802_0200)" OFF)
+set(APP_FW_VER_MAJOR 1 CACHE STRING "Application firmware major version")
+set(APP_FW_VER_MINOR 1 CACHE STRING "Application firmware minor version")
+set(APP_FW_VER_PATCH 0 CACHE STRING "Application firmware patch version")
+
+# 自研源码清单（按 M1-M5 与 O1-O5 阶段逐步追加，并对自研代码严格启用 -Wall -Wextra）
 set(USER_SOURCES
+    Common/Src/ota_crc.c
+    Common/Src/ota_format.c
+    Common/Src/ota_sha256.c
     BSP/Src/bsp_sys.c
     BSP/Src/bsp_uart_cli.c
     BSP/Src/bsp_flash.c
@@ -107,14 +116,40 @@ set_source_files_properties(${USER_SOURCES} PROPERTIES
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
+    Common/Inc
     BSP/Inc
     App/Inc
 )
 
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
+    APP_FW_VER_MAJOR=${APP_FW_VER_MAJOR}
+    APP_FW_VER_MINOR=${APP_FW_VER_MINOR}
+    APP_FW_VER_PATCH=${APP_FW_VER_PATCH}
 )
+
+set(APP_FW_VER_STR "${APP_FW_VER_MAJOR}.${APP_FW_VER_MINOR}.${APP_FW_VER_PATCH}")
+
+if(SMARTEDGE_OTA_APP)
+    # Core/Src/system_stm32f4xx.c 属于 STM32_Drivers 对象库，须对该目标注入宏激活 VTOR 重定位
+    target_compile_definitions(STM32_Drivers PRIVATE
+        USER_VECT_TAB_ADDRESS
+        VECT_TAB_OFFSET=0x00020200U
+    )
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+        SMARTEDGE_OTA_APP=1
+        USER_VECT_TAB_ADDRESS
+        VECT_TAB_OFFSET=0x00020200U
+    )
+    set(ACTIVE_LD_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/SmartEdge_F407_OTA_APP.ld")
+    message(STATUS "App mode: OTA Slot A (VTOR=0x08020200, v${APP_FW_VER_STR})")
+else()
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+        SMARTEDGE_OTA_APP=0
+    )
+    set(ACTIVE_LD_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/SmartEdge_F407_FLASH.ld")
+    message(STATUS "App mode: Single-image direct flash (0x08000000, v${APP_FW_VER_STR})")
+endif()
 
 # Remove wrong libob.a library dependency when using cpp files
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
@@ -127,7 +162,15 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     # Add user defined libraries
 )
 
-# 声明链接脚本依赖，修改 SmartEdge_F407_FLASH.ld 后自动触发重新链接
+# 声明链接脚本依赖，修改当前链接脚本后自动触发重新链接
 set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES
-    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/SmartEdge_F407_FLASH.ld"
+    LINK_DEPENDS "${ACTIVE_LD_SCRIPT}"
+    ADDITIONAL_CLEAN_FILES "${CMAKE_PROJECT_NAME}.map;${CMAKE_PROJECT_NAME}.bin"
+)
+
+# 自动导出裸二进制 SmartEdge_F407.bin，供 tools/ota_pack.py 封包或直接烧录
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
+            "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_PROJECT_NAME}.bin"
+    COMMENT "Generating ${CMAKE_PROJECT_NAME}.bin"
 )

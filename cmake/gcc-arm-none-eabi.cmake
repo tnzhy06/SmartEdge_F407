@@ -43,16 +43,24 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -fdata-sections -ffunction-sections -f
 # However, most GCC toolchains do not support this option, which causes a compilation error; for this reason, the feature is disabled by default.
 # set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fcyclomatic-complexity")
 
-set(CMAKE_C_FLAGS_DEBUG "-O0 -g3")
+if(SMARTEDGE_OTA_APP)
+    # OTA-Debug 采用 -Og -g3，既保留流畅单步调试能力，又可控制在 383.5 KB Slot A 容量内
+    set(CMAKE_C_FLAGS_DEBUG "-Og -g3")
+    set(CMAKE_CXX_FLAGS_DEBUG "-Og -g3")
+    set(SMARTEDGE_LD_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/SmartEdge_F407_OTA_APP.ld")
+else()
+    set(CMAKE_C_FLAGS_DEBUG "-O0 -g3")
+    set(CMAKE_CXX_FLAGS_DEBUG "-O0 -g3")
+    set(SMARTEDGE_LD_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/SmartEdge_F407_FLASH.ld")
+endif()
 set(CMAKE_C_FLAGS_RELEASE "-Os -g0")
-set(CMAKE_CXX_FLAGS_DEBUG "-O0 -g3")
 set(CMAKE_CXX_FLAGS_RELEASE "-Os -g0")
 
 set(CMAKE_CXX_FLAGS "${CMAKE_C_FLAGS} -fno-rtti -fno-exceptions -fno-threadsafe-statics")
 
 set(CMAKE_EXE_LINKER_FLAGS "${TARGET_FLAGS}")
-# 使用独立维护的 SmartEdge_F407_FLASH.ld（.ccmram 标为 NOLOAD，不占 Flash 加载体积，且免受 CubeMX 重生成覆盖）
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -T \"${CMAKE_SOURCE_DIR}/cmake/SmartEdge_F407_FLASH.ld\"")
+# 根据 SMARTEDGE_OTA_APP 选择单工程直烧脚本或 OTA Slot A (0x0802_0200) 脚本，均不改动 CubeMX 默认 .ld
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -T \"${SMARTEDGE_LD_SCRIPT}\"")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} --specs=nano.specs")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-Map=${CMAKE_PROJECT_NAME}.map -Wl,--gc-sections")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -z noexecstack")
