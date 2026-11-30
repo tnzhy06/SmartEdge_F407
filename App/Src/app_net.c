@@ -1,9 +1,9 @@
 /**
  * @file    app_net.c
- * @brief   网络服务任务（NetTask）完整实现：以太网热插拔、静态 IP/DHCP、SNTP 校时与 Modbus TCP 从站
- * @date    2026-11-29
+ * @brief   网络服务任务（NetTask）：以太网热插拔、IP/DHCP、SNTP、Modbus TCP 与 OTA TCP 服务端
+ * @date    2026-11-30
  * @note    1. 统一在 NetTask 内经 LOCK_TCPIP_CORE() 管理 netif/DHCP/DNS/SNTP，避免多线程竞态；
- *          2. 单任务 select(200 ms) 处理多达 3 个并发 Modbus TCP 连接，支持半包/粘包拆帧、300 ms 超时与 60 s 回收；
+ *          2. 单任务 select(200 ms) 同时承载 Modbus TCP (:502, 最多 3 路) 与远程 OTA TCP (:5020, 1 路)；
  *          3. 公网 NTP 域名解析由本模块以带代际号（s_dns_gen）的 dns_gethostbyname() 托管，
  *             向 LwIP sntp.c 仅传入解析后的 IP 且双槽写入，彻底规避 sntp_current_server 残留与在途 DNS 悬空定时器问题
  */
@@ -14,6 +14,7 @@
 #include "app_logger.h"
 #include "app_modbus_tcp.h"
 #include "app_monitor.h"
+#include "app_ota_net.h"
 #include "bsp_eth.h"
 #include "bsp_sys.h"
 #include "bsp_uart_cli.h"
@@ -686,9 +687,9 @@ static void HandleClientReadable(TcpClient_t *c, uint32_t now)
 }
 
 /**
- * @brief  执行一次 200 ms 超时的 BSD Socket select() 轮询与 60 s 空闲连接清理
+ * @brief  执行一次 200 ms 超时的 BSD Socket select() 轮询（统一复用 Modbus :502 与 OTA :5020）
  */
-static void PollModbusServer(void)
+static void PollTcpServers(void)
 {
   fd_set readfds;
   struct timeval tv;
@@ -696,15 +697,12 @@ static void PollModbusServer(void)
   int ready;
   uint32_t now;
 
-  if (s_listen_fd < 0)
-  {
-    (void)osDelay(NET_SELECT_TMO_MS);
-    return;
-  }
-
   FD_ZERO(&readfds);
-  FD_SET(s_listen_fd, &readfds);
-  max_fd = s_listen_fd;
+  if (s_listen_fd >= 0)
+  {
+    FD_SET(s_listen_fd, &readfds);
+    max_fd = s_listen_fd;
+  }
 
   for (uint8_t i = 0U; i < APP_NET_MAX_CLIENTS; i++)
   {
@@ -718,6 +716,15 @@ static void PollModbusServer(void)
     }
   }
 
+  /* 将端口 5020 OTA 监听与客户端描述符并入同一 select 集合，零新增任务 */
+  AppOtaNet_FillFdSet(&readfds, &max_fd);
+
+  if (max_fd < 0)
+  {
+    (void)osDelay(NET_SELECT_TMO_MS);
+    return;
+  }
+
   tv.tv_sec = 0;
   tv.tv_usec = (long)(NET_SELECT_TMO_MS * 1000UL);
 
@@ -726,11 +733,6 @@ static void PollModbusServer(void)
 
   if (ready > 0)
   {
-    if (FD_ISSET(s_listen_fd, &readfds))
-    {
-      AcceptNewClient(now);
-    }
-
     for (uint8_t i = 0U; i < APP_NET_MAX_CLIENTS; i++)
     {
       if ((s_clients[i].fd >= 0) && FD_ISSET(s_clients[i].fd, &readfds))
@@ -738,16 +740,31 @@ static void PollModbusServer(void)
         HandleClientReadable(&s_clients[i], now);
       }
     }
+
+    if ((s_listen_fd >= 0) && FD_ISSET(s_listen_fd, &readfds))
+    {
+      AcceptNewClient(now);
+    }
+
+    AppOtaNet_ProcessFdSet(&readfds, now);
+  }
+  else if (ready < 0)
+  {
+    /* 兜底退避：避免 lwip_select 偶发失败时高优先级 NetTask 空转压制低优先级任务 */
+    (void)osDelay(20U);
   }
 
-  /* 每次 select 返回后巡检并回收超过 60 s 无报文的空闲僵尸连接 */
+  /* 每次收发与可能的擦除结束后重新读取当前节拍，再执行 Modbus (60 s) 与 OTA (30 s) 超时回收 */
+  now = osKernelGetTickCount();
   for (uint8_t i = 0U; i < APP_NET_MAX_CLIENTS; i++)
   {
-    if ((s_clients[i].fd >= 0) && ((now - s_clients[i].last_active_tick) >= APP_NET_CLIENT_IDLE_MS))
+    if ((s_clients[i].fd >= 0) &&
+        ((int32_t)(now - s_clients[i].last_active_tick) >= (int32_t)APP_NET_CLIENT_IDLE_MS))
     {
       CloseClient(&s_clients[i]);
     }
   }
+  AppOtaNet_PollTimeout(now);
 }
 
 /**
@@ -776,6 +793,7 @@ static void HandleLinkUp(BspEthLinkMode_t mode)
 
   ApplyIpConfig();
   (void)EnsureListenSocket();
+  (void)AppOtaNet_EnsureListen();
   Bsp_EthRefreshDiag(mode);
 
   Bsp_CliPrintf("[NET] Link UP (%s, mode=%s)\r\n",
@@ -789,6 +807,7 @@ static void HandleLinkUp(BspEthLinkMode_t mode)
 static void HandleLinkDown(void)
 {
   CloseModbusServer();
+  AppOtaNet_CloseServer();
   StopSntp();
 
   LOCK_TCPIP_CORE();
@@ -881,6 +900,7 @@ void App_NetTask(void)
     s_clients[i].last_active_tick = 0UL;
   }
   s_listen_fd = -1;
+  AppOtaNet_Init();
 
   /* 等待 StartDefaultTask 完成 MX_LWIP_Init() 后再接管网卡与 Socket 服务 */
   while (Bsp_EthIsLwipReady() == 0U)
@@ -946,6 +966,7 @@ void App_NetTask(void)
       if (ip_changed != 0U)
       {
         CloseAllClients();
+        AppOtaNet_CloseClient();
         StopSntp();
         s_last_logged_ip = 0UL;
         ApplyIpConfig();
@@ -1010,19 +1031,24 @@ void App_NetTask(void)
         if (cur_ip != s_last_logged_ip)
         {
           s_last_logged_ip = cur_ip;
-          Bsp_CliPrintf("[NET] IP Ready: %u.%u.%u.%u / %u.%u.%u.%u GW %u.%u.%u.%u (Port %u)\r\n",
+          Bsp_CliPrintf("[NET] IP Ready: %u.%u.%u.%u / %u.%u.%u.%u GW %u.%u.%u.%u "
+                        "(Modbus %u, OTA %u)\r\n",
                         (unsigned int)(cur_ip & 0xFFU), (unsigned int)((cur_ip >> 8) & 0xFFU),
                         (unsigned int)((cur_ip >> 16) & 0xFFU), (unsigned int)((cur_ip >> 24) & 0xFFU),
                         (unsigned int)(cur_mask & 0xFFU), (unsigned int)((cur_mask >> 8) & 0xFFU),
                         (unsigned int)((cur_mask >> 16) & 0xFFU), (unsigned int)((cur_mask >> 24) & 0xFFU),
                         (unsigned int)(cur_gw & 0xFFU), (unsigned int)((cur_gw >> 8) & 0xFFU),
                         (unsigned int)((cur_gw >> 16) & 0xFFU), (unsigned int)((cur_gw >> 24) & 0xFFU),
-                        (unsigned int)APP_NET_MODBUS_PORT);
+                        (unsigned int)APP_NET_MODBUS_PORT, (unsigned int)APP_OTA_NET_PORT);
         }
 
         if (s_listen_fd < 0)
         {
           (void)EnsureListenSocket();
+        }
+        if (AppOtaNet_IsListening() == 0U)
+        {
+          (void)AppOtaNet_EnsureListen();
         }
 
         StepSntpStateMachine(now);
@@ -1033,7 +1059,7 @@ void App_NetTask(void)
       }
 
       SyncNetStatusCache();
-      PollModbusServer();
+      PollTcpServers();
     }
     else
     {
