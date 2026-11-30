@@ -408,7 +408,7 @@ timestamp,temp_c,humi_rh,sensor_valid,mode,fan_state,target_rpm,actual_rpm,fault
 
 | 需求编号 | 要求项 | 详细规格描述 | 约束分类 |
 | --- | --- | --- | :---: |
-| **`NFR-RES-001`** | 存储空间裕量 | 后续切入 OTA 架构时 App 镜像体积须控制在 `384 KB` 运行槽内（`v1.0.0` Release 纯代码/常量约 `335.4 KiB`，切 OTA 链接脚本将 `.ccmram` 标为 `NOLOAD` 后留有 `~48.6 KiB` 裕量；单工程直烧 `0x0800_0000` 可用 `896 KiB`）；FreeRTOS 开启栈溢出钩子（`configCHECK_FOR_STACK_OVERFLOW = 2`）且最低剩余栈水位 `≥ 20%`。 | `[基线建议]` |
+| **`NFR-RES-001`** | 存储空间裕量 | 后续切入 OTA 架构时 App 镜像体积须控制在 `384 KB` 运行槽内（当前通过独立维护的 `cmake/SmartEdge_F407_FLASH.ld` 将 `.ccmram` 标为 `NOLOAD`，Release 实际 Flash 加载体积为 `335.4 KiB`，在 `384 KiB` 运行槽内留有 `~48.6 KiB` 裕量；单工程直烧 `0x0800_0000` 可用 `896 KiB`）；FreeRTOS 开启栈溢出钩子（`configCHECK_FOR_STACK_OVERFLOW = 2`）且最低剩余栈水位 `≥ 20%`。 | `[基线建议]` |
 | **`NFR-RES-002`** | DMA 内存区合规 | 所有 SPI2、USART1/2、SDIO、ETH 的 DMA 缓冲区与描述符必须位于主 SRAM1/SRAM2，严禁误置于 CCMRAM。 | `[已确认约束]` |
 
 ### 5.5 可维护性与可扩展性（`NFR-MNT`）
