@@ -5,12 +5,12 @@
 | 项目 | 内容 |
 | --- | --- |
 | **文档编号** | `SE-F407-SDD-001` |
-| **文档版本** | `V1.5` |
-| **文档状态** | 基线同步（v1.0.0 全量实测对齐） |
+| **文档版本** | `V2.0` |
+| **文档状态** | 基线同步（v1.1.0 双槽 IAP/OTA 全量落地） |
 | **项目名称** | SmartEdge_F407 工业边缘采集网关与本地触控终端 |
 | **工程根目录** | `D:\SmartEdge_F407`（STM32CubeMX 原生 CMake 工程，纯 C11） |
-| **上游基线** | [软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001` V1.1）<br>[硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001` V1.2）<br>[软件架构设计文档（SAD）](./SmartEdge_F407_软件架构设计文档_SAD.md)（`SE-F407-SAD-001` V2.5） |
-| **编制日期** | 2026-11-29 |
+| **上游基线** | [软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)（`SE-F407-SRS-001` V2.0）<br>[硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（`SE-F407-HW-001` V2.0）<br>[软件架构设计文档（SAD）](./SmartEdge_F407_软件架构设计文档_SAD.md)（`SE-F407-SAD-001` V3.0） |
+| **编制日期** | 2026-12-01 |
 
 ### 修订记录
 
@@ -22,6 +22,7 @@
 | `V1.3` | 2026-11-29 | 同步 M4 阶段实测落地细节：默认静态网段更新为 `192.168.31.100/24`（网关 `192.168.31.1`）；细化 `bsp_eth` 完整 API（新版 HAL `HAL_ETH_STATE_STARTED` 热插拔切换与缓存式 MDIO 诊断防并发）、`app_cfg` 网络配置 API、`app_modbus_tcp` 统计与两阶段 `0x10` 校验、`app_net`（`LOCK_TCPIP_CORE`、取消 `EthLink` 线程、静态 IP 自动补配 DNS、SNTP `1 h` 周期与原子回调解耦）及 CLI `net` 诊断/配置命令。 |
 | `V1.4` | 2026-11-29 | 同步 M5 阶段实测落地细节：对齐 `LogEvent_t`/`LogMsg_t` 精确 48 B 布局；拆出 `bsp_wdt.h/.c`；在 `bsp_sdcard.c` 实现 RTOS 零竞态 `Diskio_drvTypeDef`（`osThreadFlagsWait` + `Bsp_SdNotifyFromIsr()` + `HAL_SD_ErrorCallback`/`BSP_SD_AbortCallback`）替代裸机 `sd_diskio` 模板；补充 `AppNet_Suspend/Resume()`、`AppCfg_FlushIfDirty()`、`AppData_SetSensorOffline()`、`AppOta_ConsumeBootFlag()`、`HAL_RTCEx_SetWakeUpTimer_IT()` + `RTC_WKUP_IRQHandler` 与单工程 Modbus `0x01F0` 约定。 |
 | `V1.5` | 2026-11-29 | 随 `v1.0.0` 基线清理细节残影：同步 1.1 节上游 SAD 版本号、对齐 5.1/5.2 节 `AppData_*`/`AppCfg_*` 与 `LOG_EVT_FAULT` 签名、勾选 7.2 节已完成的设计评审签核项。 |
+| `V2.0` | 2026-12-01 | 完整同步 `O1–O5` 双槽 IAP/OTA 详细设计：补充 `bsp_flash` 白名单安全擦写、`app_modbus_tcp` `0x01F0` 双模式语义、`app_ota`/`app_ota_net`（TCP `:5020`）/`app_ota_sd`（8.3 路径 `0:/ota/app.bin -> 0:/ota/app.bak`）、`Common/`、`Bootloader/` 及 PC 工具链详细设计；新增 `DR-10`~`DR-13` 防坑条目与 `O1–O5` 里程碑路线。 |
 
 ---
 
@@ -29,7 +30,7 @@
 
 ### 1.1 编写目的
 
-本《软件详细设计文档（SDD）》直接面向编码实现与设计评审，将 `SE-F407-SAD-001`（V2.5）中的模块划分细化到**文件级数据结构、精确字段布局、函数 API 签名、状态机流转、中断/DMA 交互时序以及 STM32F407 硬件避坑要点**。开发前须依据第 7 章评审清单完成逐项核查，确保编码一次成型、避免后期推翻返工。
+本《软件详细设计文档（SDD）》直接面向编码实现与设计评审，将 `SE-F407-SAD-001`（V3.0）中的模块划分细化到**文件级数据结构、精确字段布局、函数 API 签名、状态机流转、中断/DMA 交互时序以及 STM32F407 硬件避坑要点**。开发前须依据第 7 章评审清单完成逐项核查，确保编码一次成型、避免后期推翻返工。
 
 ### 1.2 全局编码与错误码约定
 
@@ -246,16 +247,20 @@ typedef struct {
      - 使能 `GPIOA` 时钟，立刻将 **`PA4` 配为推挽输出 `GPIO_PIN_SET`**（抢在 `MX_ETH_Init()` 之前屏蔽板载选贴 SPI Flash `U5`）。
   2. **RTC 防重启清零**：在 CubeMX 生成的 `MX_RTC_Init()` 中用 `USER CODE` 检查 `Bsp_BkpRead(RTC_BKP_DR0) == 0x32F2A55AUL`；若已初始化则**跳过** `HAL_RTC_SetTime/SetDate`，完整保持电池走时。
 
-### 4.2 `bsp_flash`（Sector 11 安全擦写）
+### 4.2 `bsp_flash`（白名单安全擦写：Meta `S3/S4`、Slot B `S8–S10` 与 Config `S11`）
 
 - **对外 API**：
   ```c
   AppErr_t Bsp_FlashRead(uint32_t addr, void *buf, uint32_t len);
   AppErr_t Bsp_FlashEraseWriteSector11(const void *data, uint32_t len_bytes);
+  AppErr_t Bsp_FlashEraseMetaSector(uint32_t hal_sector);                  /* 仅 FLASH_SECTOR_3 / 4 */
+  AppErr_t Bsp_FlashEraseSlotBSector(uint32_t hal_sector);                 /* 仅 FLASH_SECTOR_8 / 9 / 10 */
+  AppErr_t Bsp_FlashProgramOtaRegion(uint32_t dst_addr, const uint8_t *data, uint32_t len);
   ```
-- **内部逻辑（关键防踩坑）**：
-  - STM32F407 擦除 128 KB `Sector 11` 典型耗时 `1.0 s`、最长 `2.0 s`，期间 CPU 从 Flash 取指挂起。
-  - 实现顺序：`Bsp_WdtRefresh()`（擦前满血喂狗）→ `HAL_FLASH_Unlock()` → 清除所有 Flash 错误标志 → `HAL_FLASHEx_Erase(FLASH_SECTOR_11, FLASH_VOLTAGE_RANGE_3)` → 按 `uint32_t` Word 循环调用 `HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, ...)` → `HAL_FLASH_Lock()` → `Bsp_WdtRefresh()`（写完立刻再次喂狗）→ 逐字节 `memcmp` 回读校验。
+- **内部逻辑与分层边界（关键防踩坑）**：
+  - **严格硬件白名单与单向依赖**：`bsp_flash` 仅依赖 HAL Flash、`app_err.h`、`bsp_wdt.h` 与纯常量头 `ota_format.h`，**绝不反向依赖 `App/`**。运行时 App 严禁擦写 `Sector 0–2`（Bootloader）与 `Sector 5–7`（正在取指运行的 Slot A）；目标扇区/地址越界、跨分区或中断上下文调用直接返回 `APP_ERR_PERM`（空指针或长度为 0 返回 `APP_ERR_PARAM`）。
+  - **擦除双喂狗与 ART 缓存刷新**：`Bsp_FlashEraseMetaSector` / `Bsp_FlashEraseSlotBSector` 在擦前/擦后自动双次调用 `Bsp_WdtRefresh()` 并刷新 Flash ART I/D-Cache（`__HAL_FLASH_INSTRUCTION_CACHE_RESET` / `DATA_CACHE_RESET`）；RTOS 调度宽限与 `AppMonitor_NotifyFlashErase()`、`AppControl_MarkCanTimerReset()` / `AppControl_ResetCanTimers()` 由上层 `app_ota.c` 与 `app_cfg.c` 统一编排。
+  - **大块编程分片喂狗**：`Bsp_FlashProgramOtaRegion` 按 32-bit Word 顺序编程（尾不足 4 B 补 `0xFF`），每写 `1024 B` 自动刷新 `Bsp_WdtRefresh()`，写完刷新 ART Cache 并逐字节回读校验；`app_ota.c` 侧以 `1024 B` 切片配合短 `osKernelLock` 调用，兼顾实时任务响应与大体积写入防 IWDG 超时。
 
 ### 4.3 `bsp_rs485`（USART2 DMA + PD4 半双工）
 
@@ -446,8 +451,8 @@ void     ModbusTcp_GetStats(ModbusTcpStats_t *out);
   1. 校验 `req_len >= 8`、`ProtocolID (req[2..3]) == 0x0000`、`mbap_len == req_len - 6`。
   2. 支持功能码：
      - `0x04`（读输入寄存器）：合法范围 `0x0000`–`0x000B`（共 12 个寄存器，大端编码；单次读 `qty >= 1` 且 `end_addr <= 0x000B`，32 位计算防回绕）。
-     - `0x03`（读保持寄存器）：同时兼容读 `0x0000–0x000B`（镜像只读状态）、`0x0100–0x0105`（控制与参数区）及 `0x01F0`（OTA 预留字）。
-     - `0x06`（写单个保持寄存器）与 `0x10`（写多个保持寄存器）：入口先检查 `resp_max >= 12`，寄存器值装入 `AppCtrlBatch_t` 后统一经 `AppCtrl_ApplyBatch()` **单次短持 `sysMutex` 原子提交**——`0x06` 写单侧阈值（`0x0103`/`0x0104`）直接以锁内最新 `g_sys` 校验零 TOCTOU；`0x10` 同时改写阈值对（规避 `DR-07`）或模式+手动启停组合时要么全量生效、要么全量拒绝零半写入；`0x0105` 先校验 `val <= 0xFF` 防缩窄截断；`0x01F0` 在单工程无 Bootloader 形态下收到魔数 `0xA55A` 打日志并返回异常码 `0x04`（不破坏上位机自动化自测，实机交接由 CLI `ota enter` 触发 `App_OtaRequestUpgrade()`），非魔数返回 `0x03`。
+     - `0x03`（读保持寄存器）：同时兼容读 `0x0000–0x000B`（镜像只读状态）、`0x0100–0x0105`（控制与参数区）及 `0x01F0`（调用 `AppOta_GetModbusStatusWord()` 返回 `0..4` 实时 OTA 状态字）。
+     - `0x06`（写单个保持寄存器）与 `0x10`（写多个保持寄存器）：入口先检查 `resp_max >= 12`，寄存器值装入 `AppCtrlBatch_t` 后统一经 `AppCtrl_ApplyBatch()` **单次短持 `sysMutex` 原子提交**——`0x06` 写单侧阈值（`0x0103`/`0x0104`）直接以锁内最新 `g_sys` 校验零 TOCTOU；`0x10` 同时改写阈值对（规避 `DR-07`）或模式+手动启停组合时要么全量生效、要么全量拒绝零半写入；`0x0105` 先校验 `val <= 0xFF` 防缩窄截断；`0x01F0` 写入非魔数返回 `0x03`，写入魔数 `0xA55A` 时：单工程模式记录日志并返回 `0x04`，双槽 OTA 模式下调用 `AppOta_ScheduleReboot(1U)` 排期 `200 ms` 后由 `defaultTask` 安全停机切入 Bootloader（确保本帧 Modbus ACK 先发回上位机；若当前下载会话占用或已排期则返回 `0x04`）。
      - 不支持的功能码回复异常码 `0x01`（Illegal Function）。
 
 ### 5.5 `app_can_proto`（CAN 8 字节编解码）
@@ -630,7 +635,7 @@ stateDiagram-v2
     LINK_UP --> LINK_DOWN : Bsp_EthIsLinkUp() == 0 -> 关闭全部客户端 Socket + link_down
     state LINK_UP {
         [*] --> SVC_RUNNING
-        SVC_RUNNING : TCP:502 select(200ms) + SNTP 首次/每1h重校
+        SVC_RUNNING : TCP:502 + OTA TCP:5020 select(200ms) + SNTP 首次/每1h重校
     }
 ```
 
@@ -650,9 +655,10 @@ stateDiagram-v2
     - 计算完整帧长 `frame_len = 6 + mbap_len`；若 `c->rx_len < frame_len` 则 `break` 等待下一次 `recv()`（处理半包）。
     - 否则调用 `ModbusTcp_HandleFrame(c->rx_buf, frame_len, tx_buf, sizeof(tx_buf))` 并 `send()` 回复，然后 `memmove` 移除已处理的 `frame_len` 字节继续处理可能粘在一起的下一帧（处理粘包）。
 - **初始化与线程同步**：CubeMX 在 `StartDefaultTask` 开头调用非阻塞 `MX_LWIP_Init()`（`USER CODE 3` 停掉默认 DHCP 并置位 `Bsp_EthMarkLwipReady()`）；`NetTask` 等待就绪后在 `LOCK_TCPIP_CORE()` 保护下统一管理 `netif`、静态 IP（自动配默认网关 + `223.5.5.5` 为主备 DNS）或 DHCP、跨速率链路切换检测以及 SNTP。监听与客户端 Socket 均启用 `300 ms` 收发超时（兼顾 M5 看门狗宽限期）、`TCP_NODELAY` 与 `SO_REUSEADDR`。
+- **并行托管 `app_ota_net`（TCP `:5020` 二进制 OTA 服务）**：`NetTask` 在同一 `PollTcpServers()` `select(200 ms)` 循环内注册 `AppOtaNet_FillFdSet()` 并执行 `AppOtaNet_ProcessFdSet()`（严格先读现有客户端再 `accept` 新连接防 fd 复用误读），支持 `CMD_QUERY/BEGIN/DATA/FINISH/REBOOT/ABORT` 6 条指令与 `16 B 头 + 0..1024 B 载荷 + 4 B IEEE CRC32` 帧格式；仅占 `~1.2 KB` 静态主 RAM、单路连接（`30 s` 空闲淘汰保护采用有符号 tick 差值）、断开自动 `AppOta_SessionAbort(OTA_OWNER_NET)`，并在 `select < 0` 时退避 `20 ms` 防忙等。
 - **SNTP 校时与低功耗协调**：公网域名解析（`ntp.aliyun.com` / `ntp.tencent.com`）由 `NetTask` 经带代际号 `s_dns_gen` 的 `dns_gethostbyname()` 托管，解析成功或使用自定义 `ntp_ip` 时向 `sntp.c` 槽位 `0/1` 均填入目标 IP 后调用 `sntp_init()`（每 `1 h` 重校，规避 `sntp_current_server` 残留与在途 DNS 悬空定时器）；`lwipopts.h` `USER CODE` 定义 `LWIP_NOASSERT` 并挂载 `SNTP_SET_SYSTEM_TIME(sec) -> AppNet_OnSntpTime(sec)`，在 `tcpip_thread` 仅做原子投递，由 `NetTask` 消费后调 `Bsp_RtcSetUnixTime(sec + 8U * 3600U)` 并标记 `sntp_synced = 1`。对外提供 `AppNet_RequestSntpSync()`、`AppNet_RequestReconfig()`、`AppNet_GetStatus()` 以及供低功耗模块单线程协调的 `AppNet_Suspend(timeout_ms)` / `AppNet_Resume()`。每次 `select(200ms)` 返回后打卡 `HB_BIT_NET`（M5 接入 IWDG）。
 
-### 6.7 `app_logger`（`LogTask`：TF 卡热插拔与 CSV 即时落盘）
+### 6.7 `app_logger`（`LogTask`：TF 卡热插拔、CSV 落盘与 `app_ota_sd` 离线升级）
 
 - **对外入队与协调 API（非阻塞 / 单线程 FatFs 安全）**：
   ```c
@@ -661,16 +667,16 @@ stateDiagram-v2
   void     AppLog_Resume(void);                               /* 解除挂起并重新检测挂载 */
   void     AppLog_GetStats(AppLogStats_t *out);               /* 无锁/短临界区读取统计与卡诊断快照 */
   ```
-- **内部三态 + 挂起状态机**：
-  - `LOG_SD_NO_CARD`：每 `100 ms` 查 `Bsp_SdIsInserted()`，连续 5 次（`500 ms`）为 1 → 调 `Bsp_SdMount()`，成功转 `LOG_SD_READY`（清 `FAULT_TF_ERROR`），失败转 `LOG_SD_ERR_WAIT`。
-  - `LOG_SD_READY`：阻塞等 `logQueueHandle`（超时 `100 ms`，兼顾热拔卡与挂起快速响应）；每次先检 `Bsp_SdIsInserted()`，若已拔卡立即 `Bsp_SdUnmount()` 转 `LOG_SD_NO_CARD`；若收到 `LogMsg_t`：
-    1. 拼文件名 `0:/logs/YYYYMMDD.csv`（若目录不可用则降级 `0:/YYYYMMDD.csv`）；若当日文件尚未打开或日期跨日，关闭旧文件并以 `FA_OPEN_APPEND | FA_WRITE` 打开新文件，若 `f_size(&SDFile) == 0` 立即写入 11 列 CSV 表头行：
-       `timestamp,temp_c,humi_rh,sensor_valid,mode,fan_state,target_rpm,actual_rpm,fault_mask,event,reset_reason\r\n`
-    2. `snprintf` 格式化 1 行 CSV → `f_write()` → **立即 `f_sync(&SDFile)`**；任一步返回非 `FR_OK` 则卸载清理、置位 `FAULT_TF_ERROR` 转 `LOG_SD_ERR_WAIT`。
+- **内部三态 + 挂起状态机与 TF 卡离线 OTA 联动**：
+  - `LOG_SD_NO_CARD`：每 `100 ms` 查 `Bsp_SdIsInserted()`，连续 5 次（`500 ms`）为 1 → 调 `Bsp_SdMount()`，成功置位 `LOG_SD_READY`（清 `FAULT_TF_ERROR`）并立即执行一次 `AppOtaSd_CheckAndApply(0U, 0U)` 扫描 `0:/ota/app.bin`，失败转 `LOG_SD_ERR_WAIT`。
+  - `LOG_SD_READY`：阻塞等 `logQueueHandle`（超时 `100 ms`，兼顾热拔卡、挂起与 CLI `ota sd` 请求响应）；每次先检 `Bsp_SdIsInserted()`，若已拔卡立即 `Bsp_SdUnmount()` 并清挂起 OTA 请求转 `LOG_SD_NO_CARD`；若 `uint8_t req = AppOtaSd_ConsumeRequest()` 非 0（`1=普通扫描, 2=强制重刷`）则在 `LogTask` 单线程执行离线升级：
+    1. **第一遍只读全量校验**（未触碰 Slot B）：打开 `0:/ota/app.bin`（严格 8.3 短路径适配 `_USE_LFN == 0`），校验 512 B `OtaImageHeader_t`（`OtaFormat_ValidateHeader`）、MSP/`Reset_Handler` 向量表（`OtaFormat_ValidateVectorTable`）及全文件 CRC32 + SHA-256；若非 `force` 且 SHA-256 与运行中 Slot A 相同则静默跳过。
+    2. **第二遍写入 Slot B 与归档重启**：申请 `AppOta_SessionBegin(OTA_OWNER_SD, ...)` → 以静态 4 字节对齐 `s_sd_buf[1024]`（主 RAM，不占 3 KB 任务栈）流式写入 Slot B → **先 `f_close(&s_ota_fil)` 释放 `_FS_LOCK` 锁** → 验证 Slot B 全量 SHA-256 → 先删旧 `0:/ota/app.bak` 再 `f_rename("0:/ota/app.bin", "0:/ota/app.bak")`（归档失败则中止提交，杜绝重启死循环）→ `AppOta_SessionCommit(OTA_OWNER_SD, OTA_SRC_SD)` → 投递 `LOG_EVT_OTA / "OTA_SD_READY"` → 调用 **`AppOta_ScheduleReboot(0U)`**（不自调停机防 `LogTask` 自锁，交由 `defaultTask` 200 ms 后有序排空日志并卸载 TF 卡，`DR2 = 0` 使 Bootloader 自动安装）。
+  - **常规 CSV 落盘**：收到 `LogMsg_t` 后拼文件名 `0:/logs/YYYYMMDD.csv`（新文件自动写 11 列 CSV 表头），`f_write()` 后立即 `f_sync(&SDFile)`；任一步返回非 `FR_OK` 则卸载清理、置位 `FAULT_TF_ERROR` 转 `LOG_SD_ERR_WAIT`。
   - `LOG_SD_ERR_WAIT`：排空陈旧队列，退避 `5000 ms` 后若卡仍在位则重试挂载，已拔卡则回 `LOG_SD_NO_CARD`。
   - `LOG_SD_SUSPEND`：响应 `AppLog_SuspendAndFlush()`，先由本任务排空队列写盘再调 `Bsp_SdUnmount()`，确保 FatFs 严格单线程访问。
 
-### 6.8 `app_cli`（`CliTask`）与 6.9 扩展预留模块（`app_ota` / `app_pm`）
+### 6.8 `app_cli`（`CliTask`）与 6.9 双槽 IAP/OTA 系统及低功耗预留（`Common` / `Bootloader` / `app_ota*` / `app_pm`）
 
 - **`CliTask` 命令分发表**：
 
@@ -679,7 +685,7 @@ stateDiagram-v2
 | `help` | 打印全部命令与用法说明 |
 | `status` | 调 `AppData_GetSnapshot(&s)` 打印温湿度、模式、阈值、目标/实测转速、故障位、`IP`、`RTC`、TF 卡日志、`IWDG` 心跳、复位原因、堆余量与 8 任务栈高水位 |
 | `bus` | 读取并打印 CAN1/CAN2 硬件寄存器（`ESR`/`MSR`/`TSR`/收发中断计数）与 RS-485 底层统计/原始接收字节（M3 诊断辅助） |
-| `net [status]` | 打印 ETH PHY/MAC 缓存寄存器、IPv4/Mask/GW/DNS、Modbus TCP 统计与 SNTP 状态（M4 诊断辅助） |
+| `net [status]` | 打印 ETH PHY/MAC 缓存寄存器、IPv4/Mask/GW/DNS、Modbus TCP (`:502`) 与 OTA TCP (`:5020`) 统计与 SNTP 状态 |
 | `net mode static\|dhcp` | 切换静态 IP / DHCP 模式，立即重载网卡配置并触发 2 s 防抖落盘（M4 配置辅助） |
 | `net ip <ip> <mask> <gw>` | 更新静态 IPv4/子网掩码/网关，立即生效并触发 2 s 防抖落盘（M4 配置辅助） |
 | `net ntp <ip\|auto>` | 设置自定义局域网 NTP 服务器 IP 或切换回公网域名池（`auto`），立即重启 SNTP（M4 配置辅助） |
@@ -696,12 +702,14 @@ stateDiagram-v2
 | `touch cal` | 跨任务置位校准请求标志，由 `HmiTask` 拉起全屏 4 点触摸校准向导（M2 验证辅助） |
 | `cfg save` / `cfg reset` | 立即将当前配置刷盘至 Sector 11 / 恢复出厂默认值并落盘（M2 验证辅助） |
 | `reboot` | 触发 `NVIC_SystemReset()` 软件复位，用于验证 `SW` 复位原因与 RTC 走时保持 |
-| `ota enter` | 调用 `App_OtaRequestUpgrade()` |
+| `ota [status\|confirm\|sd [force]\|enter]` | 查看双槽运行状态/元数据/Slot 头摘要；手动提前确认试运行版本；触发 `LogTask` 扫描 `0:/ota/app.bin`（加 `force` 允许同版本重刷）；或调用 `AppOta_TryShutdownAndReboot(1U)` 切入 Bootloader 串口救砖菜单 |
 
-- **`app_ota` API（`App/Inc/app_ota.h`）**：
-  - 定义分区宏：`OTA_FLASH_BOOT_ADDR (0x08000000UL)`、`OTA_FLASH_APP_ADDR (0x08020000UL)`、`OTA_FLASH_SLOTB_ADDR (0x08080000UL)`、`OTA_FLASH_CFG_ADDR (0x080E0000UL)`、`OTA_REQ_MAGIC (0x4F544131UL)`。
-  - `uint8_t AppOta_ConsumeBootFlag(void)`：开机时检测并清除 `RTC_BKP_DR2 == OTA_REQ_MAGIC`，用于在无 Bootloader 单 App 形态下在串口横幅与 `BOOT_OTA` 日志中验证交接闭环。
-  - `void App_OtaRequestUpgrade(void)`：切手动模式停风扇（等待 `300 ms` 让 CAN 帧发完）→ `AppCfg_FlushIfDirty()`（仅脏时擦写 Sector 11 并让 `CFG_SAVE` 日志在卸载前落盘）→ 投递 `LOG_EVT_OTA` 并调用 `AppLog_SuspendAndFlush(2000)` 排空卸载 TF 卡 → `Bsp_BkpWrite(RTC_BKP_DR2, OTA_REQ_MAGIC)` → `NVIC_SystemReset()`。
+- **`Common/` 与 `Bootloader/`（独立裸机引导层）**：
+  - `Common/Inc/ota_format.h` & `ota_meta.h`：定宽结构体加 `_Static_assert`（`OtaImageHeader_t == 512 B`、`OtaMetaRecord_t == 64 B`）；`ota_crc.c`（IEEE CRC32 与 CRC16-XMODEM）；`ota_sha256.c`（纯 C11 零堆占用流式 SHA-256）；`OtaFormat_ValidateHeader()` 核验 512 B 镜像头魔数、头 CRC32 与载荷范围，`OtaFormat_ValidateVectorTable()` 校验 MSP 与 `Reset_Handler` 合法性（完整 15 项 Cortex-M4 核心向量 `[1..15]` 校验在 PC 端 `ota_pack.py` 与 `ota_protocol.py` 执行）。
+  - `Bootloader/`（Release `-Os` 仅 `20,036 B`）：独立 CMake 工程，`boot_meta.c` 实现 Sector 3 256 槽 Append-Only 磨损均衡追加 + Sector 4 槽 0 回卷单点备份；`boot_ymodem.c` 实现 USART1 `115200-8N1` 标准 YMODEM-1K 接收（流式写入 Slot B）；`boot_main.c` 按优先级执行 `PA0` 强进菜单、`PENDING_INSTALL` 先校验 Slot B 保全旧 Slot A 再单向搬运至 Slot A（支持搬运断电续装）、`DR2` 救砖请求、`TRIAL_BOOT` 连续 3 次未自确认标记 `OTA_STATE_RECOVERY`（`OTA_BERR_TRIAL_EXCEEDED`）并停驻 USART1 救砖菜单防变砖；跳转前调用 `ResetClockToHsi()`（严禁清 `RCC->CSR`）且仅在 `TRIAL_BOOT` 态启用 `8 s` 硬件 IWDG 兜底。
+- **`app_ota` / `app_ota_net` / `app_ota_sd`（App 侧统一 OTA 状态机与通道）**：
+  - **并发与停机原子保护（`app_ota.c`）**：`s_owner`、`s_reboot_pending`、`s_reboot_set_dr2`、`s_reboot_req_tick`、`s_shutting_down` 全量收拢至微秒级 `PRIMASK` 临界区，彻底消除下载会话、Modbus/TCP `200 ms` ACK 延迟窗口与 `defaultTask` 停机重入之间的 TOCTOU 竞态；对外提供 `AppOta_ConfirmRunningImage()`（由 `app_monitor.c` 在 5 核心任务连续健康运行满 `15 s` 后自动调用写 `CONFIRMED`）、`AppOta_PollDeferredReboot()`、`AppOta_ScheduleReboot(uint8_t set_dr2)`、`AppOta_TryShutdownAndReboot(uint8_t set_dr2)` 及 Slot B 独占事务接口 `AppOta_SessionBegin/Write/Commit/Abort`。
+  - **PC 端工具链（`tools/`）**：`tools/ota_pack.py`（`pack` / `inspect` / `merge`，全量校验 15 项核心向量表）、`tools/ota_push.py`（纯标准库 TCP `:5020` 命令行推送器，带迟到 ACK FIFO 排空、`StreamDesyncError` vs `FrameCrcError` 区分与 `meta_seq >= commit_seq + 2` 确认闭环）及 `tools/pc_host/`（PySide6 v1.1.0 Tab 5 `OTA 固件升级`，含离线 `.ota` 校验、以太网 `:5020` 一键升级、Modbus `0x01F0` / TCP `:5020` 切入 Bootloader、精确识别菜单并过滤日志 `'C'` 的 YMODEM-1K 刷机与本地 Mock `:5020` 仿真服务端）。
 - **`app_pm` API（`App/Inc/app_pm.h`）**：
   - `void App_PmSuspendPeripherals(void)`：`Bsp_LcdSetBacklight(0)` → `AppLog_SuspendAndFlush(2000)` → `AppNet_Suspend(1500)`（在 `NetTask` 内安全降链停 ETH MAC）→ 停 `CAN1`/`CAN2` 与 `USART2` DMA 并拉低 `PD4 (RS485_DE_RE)`。
   - `void App_PmResumePeripherals(void)`：逆序恢复 `CAN1`/`CAN2`、`AppNet_Resume()`、`AppLog_Resume()` 并恢复配置背光亮度。
@@ -726,6 +734,10 @@ stateDiagram-v2
 | **DR-07** | 上位机用 `0x10` 同时把阈值从 `30/27` 改到 `25/22`，逐寄存器校验会因临时出现 `25 < 27` 而误拒              | `ModbusTcp_HandleFrame` 对 `0x10` 批量写阈值先合并新值再一次性调 `AppCtrl_SetThresholds()`                                 | `app_modbus_tcp`                      |
 | **DR-08** | LVGL 内置 `Montserrat` 字体不含 CJK 符号 `℃` (`U+2103`)，直接写 `"℃"` 会显示方框               | 界面统一使用 `"°C"`（`U+00B0` 已内置）或 `"C"`，全部文案纯英文零缺字                                                              | `ui_*`                                |
 | **DR-09** | `PA7 (ETH_CRS_DV)` 与板载选贴 SPI Flash `U5` 共线；`CAN2` 脱离 `CAN1` 时钟无法接收            | `Bsp_SysEarlyInit()` 在 `MX_ETH_Init()` 前拉高 `PA4`；`Bsp_CanInit()` 先使能 `CAN1` 并设 `SlaveStartFilterBank = 14` | `bsp_sys`, `bsp_can`                  |
+| **DR-10** | Bootloader 若在跳转前清零 `RCC->CSR` 会导致 App 无法识别 `IWDG`/`NRST` 复位原因；若未还原时钟会导致 App `SystemClock_Config` 锁死 | Bootloader 跳转前调用 `ResetClockToHsi()` 复位时钟/SysTick/中断且严禁清 `RCC->CSR`，仅在 `TRIAL_BOOT` 态开启 `8 s` IWDG 后切 MSP/VTOR 跳转 | `boot_main`                           |
+| **DR-11** | `system_stm32f4xx.c` 属于 `STM32_Drivers` 对象库，仅在主 Target 设宏会导致 `SCB->VTOR` 仍被重置为 `0x08000000`；单工程 `.bin` 的 `Reset_Handler` 可能巧合落入 `0x08020200+` | 根 `CMakeLists.txt` 对 `STM32_Drivers` 显式注入 `USER_VECT_TAB_ADDRESS` + `VECT_TAB_OFFSET=0x00020200U`；PC 打包器与上位机全量核验 Cortex-M4 核心向量 `[1..15]`，固件侧核验 512 B 头 + MSP/`Reset_Handler` + CRC32/SHA-256 | `CMakeLists.txt`, `ota_pack.py`, `ota_protocol.py`, `ota_format.c` |
+| **DR-12** | 多任务并发发起 OTA 写入、Modbus `0x01F0` 200 ms 延迟重启与 CLI `ota enter` 易产生 TOCTOU 或停机重入死锁；大块编程持续占用 Flash 易触发 IWDG | `s_owner`/`s_reboot_pending`/`s_shutting_down` 全量收拢至统一 `PRIMASK` 临界区；`bsp_flash` 每 `1 KB` 释放调度锁并刷新 IWDG 及 ART 缓存 | `app_ota`, `bsp_flash`, `app_monitor` |
+| **DR-13** | FatFs `_USE_LFN == 0` 拒绝长文件名（如 `.applied`）；`_FS_LOCK == 2` 拒绝重命名未关闭文件；`LogTask` 直接调停机函数会等待自身挂起造成自锁 | TF 卡升级固定采用 8.3 短路径 `0:/ota/app.bin -> 0:/ota/app.bak`；先 `f_close` 再 `f_rename`（失败中止防死循环）；`LogTask` 仅调 `AppOta_ScheduleReboot(0U)` 由 `defaultTask` 执行安全停机 | `app_ota_sd`, `app_logger`, `app_monitor` |
 
 ### 7.2 编码前设计评审签核清单
 
@@ -747,3 +759,8 @@ stateDiagram-v2
 | **M3** | `bsp_rs485` + `app_modbus_rtu` + `SensorTask` + `bsp_can` + `app_can_proto` + `ControlTask` + `FanSimTask` | 真实读取 KTH2-R 温湿度、升温/降温验证 `30/27 °C` 自动滞回线性调速、拔传感器验证 `1500 RPM` 安全降级、CLI 触发/清除三类 CAN 故障界面精准区分                      |
 | **M4** | `bsp_eth` + CubeMX LwIP + `app_modbus_tcp` + `NetTask`（含 SNTP）                                             | `ping 192.168.31.100` 稳定不丢包、网线热插拔自动恢复、Modbus TCP 读写与异常码合规（自动模式写 `0x0101` 返回 `0x04`）、联网自动 SNTP 校时、断电重启 RTC 继续走时              |
 | **M5** | `bsp_sdcard` + CubeMX FatFs + `LogTask` + `app_cfg` + 开启 IWDG + `app_ota`/`app_pm` 桩                       | TF 卡生成按日 CSV 且拔卡不死机、保存阈值/校准不断联不复位、`wdt hang control` 约 `4 s` 硬件复位并准确上报 `IWDG (CTRL)`，对照 SRS `AT-01`~`AT-10` 全部通过 |
+| **O1** | `Common/` 契约层（512 B 头、CRC32/16、SHA-256、Meta）+ 独立裸机 `Bootloader/`（`S0–2` `19.6 KiB`） | Bootloader 编译通过并落入 `48 KB` 内，支持 `PA0`/`DR2` YMODEM-1K 菜单、Slot B 校验后单向搬运续装、试运行 8 s IWDG 与 3 次未确认拦截进 `RECOVERY` 防变砖 |
+| **O2** | `SmartEdge_F407_OTA_APP.ld` + `OTA-Debug/Release` 预设 + `tools/ota_pack.py` + `bsp_flash` 白名单 + `app_ota` 状态机 + `0x01F0` + CLI `ota` | 四套 CMake 预设全量 0 警告编译、`SCB->VTOR=0x08020200` 实证、`factory.bin` 工厂合并包冷启动与 15 s 试运行自动确认闭环 |
+| **O3** | `app_ota_net`（TCP `:5020` 复用 `NetTask` `select()`）+ `tools/ota_push.py` 命令行推送器 | 零新增任务，以太网一键远程推送至 Slot B、全量 SHA-256 核验、重启搬运与 `meta_seq` 自动确认闭环 |
+| **O4** | `app_ota_sd`（复用 `LogTask` 单线程 FatFs，`0:/ota/app.bin -> 0:/ota/app.bak`）+ CLI `ota sd [force]` | 8.3 短路径两遍校验刷入 Slot B、自动归档防死循环、`AppOta_ScheduleReboot(0U)` 无自锁安全停机安装 |
+| **O5** | PC 上位机 `tools/pc_host` v1.1.0 Tab 5（离线校验 / `:5020` / `0x01F0` / 自动释串口 YMODEM-1K / Mock `:5020`）+ 16 项 `pytest` + 文档基线同步 | 全部 `pytest` 自动化测试通过、`AT-OTA-01`~`AT-OTA-06` 与四份文档及 `README.md` 完整闭环 |

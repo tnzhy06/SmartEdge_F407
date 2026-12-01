@@ -5,12 +5,12 @@
 | 项目 | 内容 |
 | --- | --- |
 | **文档编号** | `SE-F407-HW-001` |
-| **文档版本** | `V1.2` |
-| **文档状态** | 基线同步（v1.0.0 全量实测对齐） |
+| **文档版本** | `V2.0` |
+| **文档状态** | 基线同步（v1.1.0 双槽 IAP/OTA 全量对齐） |
 | **项目名称** | SmartEdge_F407 工业边缘采集网关与本地触控终端 |
 | **适用硬件** | 立创·梁山派·天空星 STM32F407VGT6 开发板（LQFP100）及配套外设模块 |
 | **关联文档** | [SmartEdge_F407 软件需求规格说明书（SRS）](./SmartEdge_F407_软件需求规格说明书_SRS.md)<br>[SmartEdge_F407 软件架构设计文档（SAD）](./SmartEdge_F407_软件架构设计文档_SAD.md) |
-| **编制日期** | 2026-11-29 |
+| **编制日期** | 2026-12-01 |
 
 ### 修订记录
 
@@ -19,6 +19,7 @@
 | `V1.0` | 2026-11-25 | 系统工程组 | 由原《引脚分配与杜邦线接线表》升级为完整规范的硬件资源分配表，补全 MCU 存储/Flash 分区、时钟树、外设、DMA、NVIC 中断、82 引脚全量核查及供电/装配规范。 |
 | `V1.1` | 2026-11-28 | 系统工程组 | 同步 M2/M3 实物核验结论：CCMRAM LVGL 堆扩容至 `48 KB`；补充微雪 SN65HVD230 直连不交叉与 `RS485 V2.05` 转接板 `TXD/RXD` 须交叉连接实测标注。 |
 | `V1.2` | 2026-11-29 | 系统工程组 | 随 `v1.0.0` 验收清理历史描述冲突：统一 2.1 节 CCMRAM 禁放 FreeRTOS 堆策略、更新 2.2 节单工程实测 Flash 占用、修正 4 节 SDIO 必须关闭硬件流控（规避硅片勘误）。 |
+| `V2.0` | 2026-12-01 | 系统工程组 | 随 `v1.1.0` 双槽 IAP/OTA 全量落地更新 2.2 节 1 MB Flash 正式分区表（Bootloader `19.6 KiB`、Meta 主/备扇区 `S3/S4`、Slot A `OTA-Release 357.5 KB` / `OTA-Debug 377.9 KB`、Slot B、Config `S11`）及 2.3 节 `SmartEdge_F407_OTA_APP.ld` 与 `RTC_BKP_DR2` 交接语义。 |
 
 ---
 
@@ -85,30 +86,31 @@ flowchart LR
 | **CCM RAM** | `64 KB`（`0x1000_0000`–`0x1000_FFFF`，**仅 CPU 可访问，DMA 不可访问**） | 仅存放纯 CPU 访问的 LVGL v9 内部内存池（`48 KB`）与历史趋势缓存（`~1 KB`）；严禁放入 FreeRTOS 堆/任务栈或 DMA 缓冲 |
 | **备份域存储** | `4 KB` Backup SRAM（`0x4002_4000`）+ `20×32 bit` RTC 备份寄存器 | 存放 RTC 初始化魔数、复位原因快照、IAP/OTA 升级请求标志 |
 
-### 2.2 片内 Flash 分区规划（含 IAP/OTA 预留）
+### 2.2 片内 Flash 分区规划（已落地双槽 IAP/OTA，兼容单工程直烧）
 
-> **规划原则**：STM32F407VGT6 共 12 个非均匀扇区（Sector 0–3 各 `16 KB`、Sector 4 为 `64 KB`、Sector 5–11 各 `128 KB`）。
-> - **单工程落地（保留 CubeMX 默认链接脚本不动，独立维护 `cmake/SmartEdge_F407_FLASH.ld`）**：主应用程序从 `0x0800_0000` 直烧运行；`cmake/SmartEdge_F407_FLASH.ld` 将 `.ccmram` 标为 `(NOLOAD)`（去掉 `AT> FLASH`）释放 `48.7 KiB` 冗余 Flash 占位，实际 Flash 加载体积为 **Release `335.4 KiB`（`343,472 B`）/ Debug `424.2 KiB`（`434,392 B`）**，**掉电持久化配置直接存放在最后一个扇区 `Sector 11`（`0x080E_0000`, `128 KB`）**，与代码段相隔 >460 KiB 绝无覆盖风险。
-> - **后续 IAP/OTA 扩展演进规划**：引入 Bootloader 后可按下方目标分区边界启用双槽升级（将 App 链接起始地址偏移至 `0x0802_0000` 并开启 `SCB->VTOR`，Release 镜像已在 `384 KiB` Slot A 内留有 `~48.6 KiB` 裕量，配置区仍保留在独立扇区 `Sector 11`）。
+> **规划与实测原则**：STM32F407VGT6 共 12 个非均匀扇区（Sector 0–3 各 `16 KB`、Sector 4 为 `64 KB`、Sector 5–11 各 `128 KB`）。保留 CubeMX 自动生成的 `STM32F407xx_FLASH.ld` 原样不动，构建系统同时提供双形态链接脚本：
+> - **双槽 IAP/OTA 形态（`OTA-Release` / `OTA-Debug`，链接 `cmake/SmartEdge_F407_OTA_APP.ld`）**：独立裸机 Bootloader 烧录于 `0x0800_0000`（实测 Release `-Os` 仅 **`20,036 B` / `19.6 KiB`**），App 经 `tools/ota_pack.py` 添加 512 B 镜像头后驻留 Slot A（载荷起始 `0x0802_0200`，`STM32_Drivers` 注入 `USER_VECT_TAB_ADDRESS` 与 `VECT_TAB_OFFSET=0x00020200U`）；实测 **`OTA-Release` 占 `357,552 B / 392,704 B`（`91.05%`，槽位余量 `34.3 KiB`）**、**`OTA-Debug` 占 `377,872 B / 392,704 B`（`96.22%`，余量 `14.5 KiB`）**。
+> - **单工程直烧形态（`Debug` / `Release`，链接 `cmake/SmartEdge_F407_FLASH.ld`）**：供裸机调试与快速回归使用，App 直接从 `0x0800_0000` 运行（实测 `Release` `356,672 B` / `Debug` `456,236 B`），不破坏既有开发流；`Sector 11` 配置区在两种形态下地址完全一致。
 
-| 分区名称 | 扇区范围 | 起始地址 | 结束地址 | 容量 | 本阶段用途与后续 OTA 规划 |
+| 分区名称 | 扇区范围 | 起始地址 | 结束地址 | 容量 | 正式用途与关键实现说明 |
 | --- | --- | --- | --- | :---: | --- |
-| **Bootloader 预留区** | Sector 0–2 | `0x0800_0000` | `0x0800_BFFF` | `48 KB` | 本阶段直烧 App 起始区；后续引入 OTA 时专供 Bootloader 引导程序 |
-| **OTA 元数据 / 扩展预留** | Sector 3–4 | `0x0800_C000` | `0x0801_FFFF` | `80 KB` | 本阶段随 App 连续使用；后续可作为 OTA 元数据区或增强型 Bootloader 扩容区 |
-| **App 运行槽（Slot A）** | Sector 5–7 | `0x0802_0000` | `0x0807_FFFF` | `384 KB` | 后续 OTA 启用后的主应用程序固定运行槽位（首部 512 B 镜像头，`SCB->VTOR = 0x08020200` 对齐 `0x200`） |
-| **OTA 下载槽（Slot B）** | Sector 8–10 | `0x0808_0000` | `0x080D_FFFF` | `384 KB` | 预留用于存放新版本固件镜像，校验通过后由 Bootloader 搬运更新 |
-| **系统配置存储区（本阶段启用）** | **Sector 11** | **`0x080E_0000`** | **`0x080F_FFFF`** | **`128 KB`** | **本阶段及后续统一存放掉电持久化配置**（温控阈值、触摸校准、网络参数、背光，含 Magic + CRC32） |
+| **Bootloader 引导区** | Sector 0–2 | `0x0800_0000` | `0x0800_BFFF` | `48 KB` | 独立裸机 Bootloader（实测 `19.6 KiB`）：Slot B 校验与单向搬运续装、试运行 8 s IWDG 兜底、3 次试启未确认拦截进 `RECOVERY` 与 USART1 YMODEM-1K 救砖菜单 |
+| **OTA 元数据主区** | Sector 3 | `0x0800_C000` | `0x0800_FFFF` | `16 KB` | Append-Only 64 B 元数据记录（`256` 槽位追加磨损均衡，满后擦除回卷，CRC32 校验） |
+| **OTA 元数据备区** | Sector 4 | `0x0801_0000` | `0x0801_FFFF` | `64 KB` | 元数据掉电保护**回卷备份槽 0**（Sector 3 写满 256 槽擦除前将最新有效记录备份至 Sector 4 槽 0；启动时主备按单调递增 `seq` 择新，擦除瞬间掉电绝不丢状态） |
+| **App 运行槽（Slot A）** | Sector 5–7 | `0x0802_0000` | `0x0807_FFFF` | `384 KB` | 主应用程序固定运行槽：首 `512 B` 为 `OtaImageHeader_t`（`0x0802_0000`–`0x0802_01FF`），向量表对齐 `SCB->VTOR = 0x0802_0200`（载荷上限 `392,704 B`） |
+| **OTA 下载缓存槽（Slot B）** | Sector 8–10 | `0x0808_0000` | `0x080D_FFFF` | `384 KB` | 下载阶段暂存经以太网 `:5020` / TF 卡 `0:/ota/app.bin` / YMODEM 接收的新 `.ota`；Bootloader 擦除 Slot A 前先全量校验 Slot B（坏包中止以保全原 Slot A），支持搬运中途断电自动续装 |
+| **系统配置存储区** | **Sector 11** | **`0x080E_0000`** | **`0x080F_FFFF`** | **`128 KB`** | 独立存放 `AppConfig_t` 掉电持久化配置（温控阈值、触摸校准、网络参数、背光，Magic + CRC32）；OTA 升级全程不擦写本扇区 |
 | **合计** | Sector 0–11 | `0x0800_0000` | `0x080F_FFFF` | **`1024 KB`** | 与 STM32F407VGT6 物理扇区完全对齐 |
 
 ### 2.3 SRAM 与备份寄存器分配建议
 
-> **链接脚本适配原则**：保持 STM32CubeMX 自动生成的 `STM32F407xx_FLASH.ld` 原样不动，由工具链文件指向独立维护的 `cmake/SmartEdge_F407_FLASH.ld`（`128 KB` 主 RAM + `64 KB` CCMRAM，且 `.ccmram` 标为 `NOLOAD` 不占 Flash 加载空间）；无需手动切分 SRAM1/SRAM2，只需将纯 CPU 访问的大内存对象放 `.ccmram` 以腾出主 RAM 空间。
+> **链接脚本适配原则**：保持 STM32CubeMX 自动生成的 `STM32F407xx_FLASH.ld` 原样不动，单工程预设链接 `cmake/SmartEdge_F407_FLASH.ld`、双槽 OTA 预设链接 `cmake/SmartEdge_F407_OTA_APP.ld`（两者均配置 `128 KB` 主 RAM + `64 KB` CCMRAM 且 `.ccmram` 标为 `(NOLOAD)` 不占 Flash 加载空间）；仅将纯 CPU 访问的大内存对象放 `.ccmram` 以腾出主 RAM 空间。
 
 | 内存区域 | 地址范围 | 容量 | 推荐分配对象 | 硬件约束说明 |
 | --- | --- | :---: | --- | --- |
-| **主 RAM（SRAM1 + SRAM2）** | `0x2000_0000`–`0x2001_FFFF` | `128 KB` | FreeRTOS `ucHeap`（`36 KB`）、CubeMX LwIP ETH 描述符与收发缓冲（`~13 KB`）、LwIP 堆与 PBUF（`~14 KB`）、LVGL SPI2 DMA 双部分刷屏缓冲（`25 KB`）、FatFs、USART1/2 DMA 缓冲及 `.data`/`.bss` | 全部支持 DMA1/DMA2 与 ETH DMA 访问，零改动 CubeMX 生成代码 |
-| **CCMRAM** | `0x1000_0000`–`0x1000_FFFF` | `64 KB` | 仅放纯 CPU 数据（`__attribute__((section(".ccmram")))`）：**LVGL v9 内部对象内存池（`48 KB`）** + **历史趋势环形缓存（`~1 KB`）** | **严禁**将 SPI2、SDIO、USART、ETH 的 DMA 缓冲区或任务栈（涉及 FatFs/DMA）放入 CCMRAM |
-| **RTC 备份寄存器** | `RTC_BKP_DR0`–`DR19` | `80 B` | `DR0`：RTC 已初始化魔数；`DR1`：上次复位原因编码；`DR2`：IAP/OTA 升级请求魔数；`DR3`：IWDG 卡死任务位图快照 | 需开启 PWR 时钟与备份域写使能（`HAL_PWR_EnableBkUpAccess`）；断电由 VBAT 保持 |
+| **主 RAM（SRAM1 + SRAM2）** | `0x2000_0000`–`0x2001_FFFF` | `128 KB` | FreeRTOS `ucHeap`（`36 KB`）、CubeMX LwIP ETH 描述符与收发缓冲（`~18.4 KB`）、LwIP 堆与 PBUF（`~14.5 KB`）、LVGL SPI2 DMA 双部分刷屏缓冲（`25 KB`）、FatFs + OTA 静态缓冲（`s_ota_net` `~1.2 KB`、`s_ota_sd` `~1.6 KB`）、USART1/2 DMA 缓冲及 `.data`/`.bss`（实测总占 `119,888 B / 91.47%`） | 全部支持 DMA1/DMA2 与 ETH DMA 访问，零改动 CubeMX 生成代码 |
+| **CCMRAM** | `0x1000_0000`–`0x1000_FFFF` | `64 KB` | 仅放纯 CPU 数据（`__attribute__((section(".ccmram")))`）：**LVGL v9 内部对象内存池（`48 KB`）** + **历史趋势环形缓存（`~1 KB`）**（实测占 `49,880 B / 76.11%`） | **严禁**将 SPI2、SDIO、USART、ETH 的 DMA 缓冲区或任务栈（涉及 FatFs/DMA）放入 CCMRAM |
+| **RTC 备份寄存器** | `RTC_BKP_DR0`–`DR19` | `80 B` | `DR0`：RTC 已初始化魔数（`0x32F2A55A`）；`DR1`：上次复位原因编码；`DR2`：Bootloader 串口救砖菜单请求魔数（`0x4F544131` = `"OTA1"`，置位后复位强制进入 YMODEM 菜单，而普通 OTA 安装重启保持 `DR2 = 0` 自动搬运）；`DR3`：IWDG 卡死任务位图快照 | 需开启 PWR 时钟与备份域写使能（`HAL_PWR_EnableBkUpAccess`）；断电由 VBAT 保持 |
 
 ---
 
