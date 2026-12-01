@@ -14,7 +14,8 @@ uv run pyinstaller `
   --windowed `
   --name "SmartEdge_Host" `
   --paths "src" `
-  --collect-submodules "pyqtgraph" `
+  --exclude-module "pyqtgraph.examples" `
+  --exclude-module "pyqtgraph.opengl" `
   --exclude-module "PySide6.QtWebEngineCore" `
   --exclude-module "PySide6.QtWebEngineWidgets" `
   --exclude-module "PySide6.QtWebEngineQuick" `

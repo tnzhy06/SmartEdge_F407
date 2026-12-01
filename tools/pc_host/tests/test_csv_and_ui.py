@@ -89,14 +89,14 @@ def test_mainwindow_headless_smoke(tmp_path: Path) -> None:
     from PySide6.QtWidgets import QApplication
 
     from smartedge_host.ui.main_window import MainWindow
-    from smartedge_host.ui.theme import DARK_INDUSTRIAL_QSS, configure_pyqtgraph_theme
+    from smartedge_host.ui.theme import LIGHT_MINIMAL_QSS, configure_pyqtgraph_theme
 
     configure_pyqtgraph_theme()
     app = QApplication.instance() or QApplication([])
-    app.setStyleSheet(DARK_INDUSTRIAL_QSS)
+    app.setStyleSheet(LIGHT_MINIMAL_QSS)
 
     win = MainWindow()
-    assert win._tabs.count() == 4
+    assert win._tabs.count() == 5
 
     # 注入含故障快照，验证四页与告警横幅正常刷新
     snap_fault = _make_snapshot(325, FaultFlag.CAN_STALL)

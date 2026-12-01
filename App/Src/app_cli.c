@@ -17,6 +17,7 @@
 #include "app_net.h"
 #include "app_ota.h"
 #include "app_ota_net.h"
+#include "app_ota_sd.h"
 #include "bsp_can.h"
 #include "bsp_eth.h"
 #include "bsp_rs485.h"
@@ -155,7 +156,7 @@ static void CmdHelp(void)
   Bsp_CliPrintf("  touch cal                         - Launch 4-point touch calibration\r\n");
   Bsp_CliPrintf("  cfg save                          - Flush config to Sector 11 now\r\n");
   Bsp_CliPrintf("  cfg reset                         - Restore default config & save\r\n");
-  Bsp_CliPrintf("  ota [status|confirm|enter]        - Show OTA state, confirm or enter Boot\r\n");
+  Bsp_CliPrintf("  ota [status|confirm|sd|enter]     - OTA status, confirm, SD upgrade, Boot\r\n");
   Bsp_CliPrintf("  reboot                            - Trigger software reset (SW)\r\n");
 }
 
@@ -932,6 +933,27 @@ static void CmdOta(const char *args)
     return;
   }
 
+  if ((strcmp(args, "sd") == 0) || (strcmp(args, "sd force") == 0))
+  {
+    uint8_t force = (strcmp(args, "sd force") == 0) ? 1U : 0U;
+    AppErr_t err = AppOtaSd_RequestCheck(force);
+    if (err == APP_OK)
+    {
+      Bsp_CliPrintf("TF card OTA check queued (%s, force=%u).\r\n",
+                    OTA_SD_FILE_PATH, (unsigned int)force);
+    }
+    else if (err == APP_ERR_NOT_RDY)
+    {
+      Bsp_CliPrintf("Error: requires OTA-SLOT-A build and mounted TF card.\r\n");
+    }
+    else
+    {
+      Bsp_CliPrintf("Error: OTA busy (owner=%s) or reboot already pending.\r\n",
+                    AppOta_OwnerStr(AppOta_GetActiveOwner()));
+    }
+    return;
+  }
+
   if (strcmp(args, "enter") == 0)
   {
     /* 经单临界区原子入口申请停机，杜绝与下载会话或 Modbus 200 ms ACK 窗口发生 TOCTOU 竞态 */
@@ -943,7 +965,7 @@ static void CmdOta(const char *args)
     return;
   }
 
-  Bsp_CliPrintf("Usage: ota [status|confirm|enter]\r\n");
+  Bsp_CliPrintf("Usage: ota [status|confirm|sd [force]|enter]\r\n");
 }
 
 /**

@@ -1,7 +1,7 @@
 [project]
 name = "smartedge-host"
-version = "0.4.0"
-description = "SmartEdge_F407 PC 上位机监控、协议验收与故障演示控制台"
+version = "1.1.0"
+description = "SmartEdge_F407 PC 上位机监控、协议验收、OTA 升级与故障演示控制台"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

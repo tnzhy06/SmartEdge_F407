@@ -57,12 +57,15 @@ from .models import (
 class MockSmartEdgeDevice(ModbusTransport):
     """可在无硬件环境下运行的本地 SmartEdge_F407 仿真设备。"""
 
-    def __init__(self, unit_id: int = DEFAULT_UNIT_ID) -> None:
+    def __init__(self, unit_id: int = DEFAULT_UNIT_ID, ota_mode: bool = True) -> None:
         super().__init__(unit_id=unit_id)
         self._lock = threading.Lock()
         self._connected = False
         self._boot_mono = time.monotonic()
         self._last_step_mono = self._boot_mono
+        self.ota_mode = ota_mode
+        self.ota_status_word = 2 if ota_mode else 0  # 2=CONFIRMED, 0=SINGLE-APP
+        self.ota_boot_triggered = False
 
         # 运行态参数（对齐固件默认值）
         self.base_temp_x10 = 265  # 26.5 °C
@@ -165,6 +168,12 @@ class MockSmartEdgeDevice(ModbusTransport):
                     f"Mode={self.ctrl_mode.csv_code} Fan={self.fan_state.csv_code} "
                     f"Tgt={self.target_rpm} Act={self.actual_rpm} Fault=0x{int(self.fault_mask):04X}"
                 )
+            if head == "ota":
+                mode_lbl = "OTA-SLOT-A" if self.ota_mode else "SINGLE-APP"
+                return (
+                    f"[MOCK] Build={mode_lbl} | Modbus(0x01F0)={self.ota_status_word} | "
+                    f"BootTriggered={int(self.ota_boot_triggered)}"
+                )
             if head in ("bus", "net", "cfg", "touch", "bl"):
                 return f"[MOCK] Executed '{cmd.strip()}' (simulated OK)."
             return f"[MOCK] Unknown command: {cmd.strip()}"
@@ -266,7 +275,7 @@ class MockSmartEdgeDevice(ModbusTransport):
             REG_RW_TEMP_START: from_int16(self.temp_start_x10),
             REG_RW_TEMP_STOP: from_int16(self.temp_stop_x10),
             REG_RW_BACKLIGHT: self.backlight_pct & 0xFFFF,
-            REG_OTA_CTRL: 0,
+            REG_OTA_CTRL: self.ota_status_word & 0xFFFF,
         }
         return table.get(addr)
 
@@ -370,8 +379,13 @@ class MockSmartEdgeDevice(ModbusTransport):
                     return self._build_exception_frame(tx_frame, fc, EXC_ILLEGAL_VAL)
                 addr, val = struct.unpack(">HH", tx_frame[8:12])
                 if addr == REG_OTA_CTRL:
-                    exc = EXC_SLAVE_FAIL if val == REG_OTA_MAGIC else EXC_ILLEGAL_VAL
-                    return self._build_exception_frame(tx_frame, fc, exc)
+                    if val != REG_OTA_MAGIC:
+                        return self._build_exception_frame(tx_frame, fc, EXC_ILLEGAL_VAL)
+                    if self.ota_mode:
+                        self.ota_boot_triggered = True
+                        self.ota_status_word = 4  # REBOOTING
+                        return tx_frame
+                    return self._build_exception_frame(tx_frame, fc, EXC_SLAVE_FAIL)
                 if not (REG_RW_START <= addr <= REG_RW_END):
                     return self._build_exception_frame(tx_frame, fc, EXC_ILLEGAL_ADDR)
                 exc = self._apply_batch_locked({addr: val})
@@ -388,8 +402,15 @@ class MockSmartEdgeDevice(ModbusTransport):
                 end_addr = start + qty - 1
                 if start == REG_OTA_CTRL and end_addr == REG_OTA_CTRL:
                     val = struct.unpack(">H", tx_frame[13:15])[0]
-                    exc = EXC_SLAVE_FAIL if val == REG_OTA_MAGIC else EXC_ILLEGAL_VAL
-                    return self._build_exception_frame(tx_frame, fc, exc)
+                    if val != REG_OTA_MAGIC:
+                        return self._build_exception_frame(tx_frame, fc, EXC_ILLEGAL_VAL)
+                    if self.ota_mode:
+                        self.ota_boot_triggered = True
+                        self.ota_status_word = 4  # REBOOTING
+                        return tx_frame[:2] + struct.pack(
+                            ">HHBBHH", 0x0000, 6, tx_frame[6], fc, start, qty
+                        )
+                    return self._build_exception_frame(tx_frame, fc, EXC_SLAVE_FAIL)
                 if start < REG_RW_START or end_addr > REG_RW_END:
                     return self._build_exception_frame(tx_frame, fc, EXC_ILLEGAL_ADDR)
                 writes = {

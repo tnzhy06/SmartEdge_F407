@@ -1,15 +1,17 @@
 /**
  * @file    app_logger.c
- * @brief   TF 卡 CSV 日志异步记录任务（LogTask）实现
- * @date    2026-11-29
+ * @brief   TF 卡 CSV 日志异步记录与离线 OTA 升级调度任务（LogTask）实现
+ * @date    2026-11-30
  * @note    严格遵循 SRS 3.6 / 4.6 节与 SDD 6.7 节设计：
  *          - 文件命名 0:/logs/YYYYMMDD.csv（按本地 RTC 日期自动跨日切文件，新文件自动写表头）；
  *          - 维护 NO_CARD <-> READY <-> ERR_WAIT 三态 + SUSPEND 挂起态，拔卡/坏卡零阻塞业务；
+ *          - 挂载就绪后及响应 CLI 'ota sd' 时在单线程内调用 AppOtaSd_CheckAndApply() 扫描 0:/ota/app.bin；
  *          - 大格式化缓冲全部置于默认 128 KB 主 RAM 静态区，兼顾 LogTask 栈裕量与 DMA 安全
  */
 
 #include "app_logger.h"
 #include "app_data.h"
+#include "app_ota_sd.h"
 #include "bsp_sys.h"
 #include "bsp_uart_cli.h"
 #include "cmsis_os.h"
@@ -424,7 +426,8 @@ void App_LogTask(void)
         (void)osDelay(50U);
       }
 
-      /* 解除挂起后回到 NO_CARD 重新执行去抖与挂载 */
+      /* 解除挂起后回到 NO_CARD 重新执行去抖与挂载，并清除挂起前残留的手动升级标志 */
+      AppOtaSd_ClearRequest();
       __atomic_store_n(&s_suspended, 0U, __ATOMIC_RELEASE);
       debounce_cnt = 0U;
       state = LOG_SD_NO_CARD;
@@ -453,10 +456,14 @@ void App_LogTask(void)
               (void)AppData_UpdateFaultBit(FAULT_TF_ERROR, 0U);
               no_card_reported = 0U;
               state = LOG_SD_READY;
+              __atomic_store_n(&s_sd_state, (uint8_t)state, __ATOMIC_RELEASE);
               Bsp_CliPrintf("[LOG] TF card mounted (%lu MB total, %lu MB free, dir=%s)\r\n",
                             (unsigned long)diag.capacity_mb,
                             (unsigned long)diag.free_mb,
                             (Bsp_SdHasLogsDir() != 0U) ? "0:/logs" : "0:/");
+
+              /* 挂载就绪后自动静默扫描 0:/ota/app.bin（无文件或与 Slot A 摘要一致时自动跳过） */
+              (void)AppOtaSd_CheckAndApply(0U, 0U);
             }
             else
             {
@@ -491,6 +498,7 @@ void App_LogTask(void)
       {
         if (Bsp_SdIsInserted() == 0U)
         {
+          AppOtaSd_ClearRequest();
           Bsp_SdUnmount();
           AppData_UpdateTfReady(0U);
           (void)AppData_UpdateFaultBit(FAULT_TF_ERROR, 1U);
@@ -499,6 +507,15 @@ void App_LogTask(void)
           state = LOG_SD_NO_CARD;
           Bsp_CliPrintf("[LOG] TF card removed (unmounted cleanly).\r\n");
           break;
+        }
+
+        /* 响应来自 CLI 'ota sd [force]' 的手动离线升级触发，单线程安全访问 FatFs */
+        {
+          uint8_t sd_req = AppOtaSd_ConsumeRequest();
+          if (sd_req != 0U)
+          {
+            (void)AppOtaSd_CheckAndApply(1U, (sd_req == 2U) ? 1U : 0U);
+          }
         }
 
         if ((logQueueHandle != NULL) &&

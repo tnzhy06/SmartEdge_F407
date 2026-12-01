@@ -5,12 +5,12 @@
 | 项目 | 内容 |
 | --- | --- |
 | **文档编号** | `SE-F407-SRS-001` |
-| **文档版本** | `V1.1` |
-| **文档状态** | 基线同步（v1.0.0 实机验收定案） |
+| **文档版本** | `V2.0` |
+| **文档状态** | 基线同步（v1.1.0 双槽 IAP/OTA 全量落地） |
 | **项目名称** | SmartEdge_F407 工业边缘采集网关与本地触控终端 |
 | **参考规范** | GB/T 9385-2008《计算机软件需求规格说明规范》、ISO/IEC/IEEE 29148 |
 | **关联文档** | [SmartEdge_F407 硬件资源分配表](./SmartEdge_F407_硬件资源分配表.md)（硬件基线）；[SmartEdge_F407 软件架构设计文档（SAD）](./SmartEdge_F407_软件架构设计文档_SAD.md)（架构基线） |
-| **编制日期** | 2026-11-29 |
+| **编制日期** | 2026-12-01 |
 
 ### 修订记录
 
@@ -18,6 +18,7 @@
 | --- | --- | --- | --- |
 | `V1.0` | 2026-11-25 | 系统工程组 | 基于原《SmartEdge_F407 项目需求描述》及外设数据手册，按标准 SRS 结构编写完整功能、接口、非功能需求与验收追溯矩阵。 |
 | `V1.1` | 2026-11-29 | 系统工程组 | 随 `v1.0.0` 全量验收同步 `[基线建议]` 实测定案：默认静态网段 `192.168.31.100/24`、SNTP `1 小时`重校、Modbus `0x0101`/`0x01F0` 异常码 `0x04` 语义及切 OTA 槽 `.ccmram (NOLOAD)` 体积口径。 |
+| `V2.0` | 2026-12-01 | 系统工程组 | 完整落地 `O1–O5` 双槽 IAP/OTA 固件升级系统：新增裸机 Bootloader、以太网 TCP `:5020` / TF 卡 `0:/ota/app.bin` / 串口 YMODEM-1K 三通道升级、15 s 试运行自动确认与 3 次未确认自动进入 `RECOVERY` 串口救砖防变砖；更新 `0x01F0` 读写语义、CLI `ota` 命令集、`NFR-RES-001` 实测数据及 `AT-OTA-01`~`AT-OTA-06` 验收项。 |
 
 ---
 
@@ -270,12 +271,12 @@ stateDiagram-v2
 
 ---
 
-### 3.8 扩展能力预留（EXT）
+### 3.8 扩展能力落地与预留（EXT / OTA）
 
 | 需求编号 | 优先级 | 需求标题 | 详细规格描述 | 约束分类 |
 | --- | :---: | --- | --- | :---: |
-| **`EXT-OTA-001`** | P2 | IAP/OTA Flash 分区与向量表预留 | 固件工程分区宏与片内存储管理须遵循《硬件资源分配表》第 2.2 节 Flash 分区规划（预留 Bootloader `48 KB`、App 槽 `384 KB`、OTA 下载槽 `384 KB` 与独立配置区 `Sector 11` `128 KB`），本阶段单工程直烧 `0x0800_0000` 并预留 `SCB->VTOR` 重定位宏。 | `[已确认约束]`（预留分区）<br>`[基线建议]`（具体分区尺寸） |
-| **`EXT-OTA-002`** | P2 | 升级入口与安全切换钩子预留 | 软件预留统一的升级触发入口（串口 CLI 命令与 Modbus TCP 预留功能寄存器），以及升级前钩子函数 `App_OtaRequestUpgrade()`（停止风扇至安全态、同步关闭 TF 卡文件、写入 `RTC_BKP_DR2` 升级请求标志并触发软复位）。 | `[已确认约束]` |
+| **`EXT-OTA-001`** | P1 | 双槽 IAP/OTA 分区与裸机 Bootloader | 完整启用《硬件资源分配表》第 2.2 节 1 MB Flash 分区：独立裸机 Bootloader 驻留 `Sector 0–2 (48 KB)`，Append-Only 双冗余元数据驻留 `Sector 3 (16 KB)` + `Sector 4 (64 KB)`，App 固定运行槽 Slot A 驻留 `Sector 5–7 (384 KB)`（首 512 B 镜像头 + `SCB->VTOR = 0x08020200`），下载缓存槽 Slot B 驻留 `Sector 8–10 (384 KB)`，用户配置区保持 `Sector 11 (128 KB)`；同时保留单工程直烧 `Debug/Release` 预设与 `OTA-Debug/OTA-Release` 双槽预设兼容。 | `[已确认约束]` |
+| **`EXT-OTA-002`** | P1 | 三通道安全升级、试运行确认与防变砖拦截 | 实现三大升级通道并共用统一 Slot B 写入与完整性校验流水线（PC 端打包/上位机全量校验 15 项 Cortex-M4 核心向量表 + CRC32 + SHA-256；下位机/Bootloader 侧校验 512 B 镜像头 + MSP/`Reset_Handler` 向量表 + 全量 CRC32/SHA-256）：<br>1. **以太网 TCP `:5020` 远程升级**（复用 `NetTask` `select()`，零新增任务，支持 `tools/ota_push.py` 与 PC 上位机 Tab 5）；<br>2. **TF 卡离线升级**（复用 `LogTask` 单线程 FatFs，自动扫描 8.3 短路径 `0:/ota/app.bin`，校验刷入后归档为 `0:/ota/app.bak` 并重启安装）；<br>3. **Bootloader 串口 YMODEM-1K 救砖**（USART1 `115200-8N1`，支持 `PA0` 上电按住、`RTC_BKP_DR2 = 0x4F544131`、CLI `ota enter`、Modbus `0x01F0 = 0xA55A` 或 TCP `:5020` 切入）。<br>Bootloader 搬运前先校验 Slot B 全量完整性（损坏直接中止以保全现有 Slot A），校验通过后单向拷贝至 Slot A（支持搬运断电续装）并进入 `TRIAL_BOOT`（仅试运行态启用 8 s IWDG 兜底）；新固件稳定运行满 `15 s`（或手工 `ota confirm`）自动落盘 `CONFIRMED`；若连续 `3` 次试启未自确认，自动标记 `OTA_STATE_RECOVERY`（`OTA_BERR_TRIAL_EXCEEDED`）并停驻 USART1 YMODEM-1K 救砖菜单防变砖拦截。 | `[已确认约束]` |
 | **`EXT-LP-001`** | P2 | 外设挂起与恢复生命周期接口预留 | 各硬件驱动及核心服务模块（LCD/背光、ETH、CAN、RS-485、SDIO）须预留统一的 `Suspend()` 与 `Resume()` 电源管理抽象接口，支持有序停止 DMA、关闭外设时钟/背光及恢复初始化。 | `[已确认约束]` |
 | **`EXT-LP-002`** | P2 | 低功耗唤醒源预留 | 软件硬件配置层保留 `PA0 (SYS_WKUP)` 外部按键唤醒与 `RTC WakeUp/Alarm` 定时唤醒初始化接口桩，为后续引入 FreeRTOS Tickless Idle 或 STM32 Stop/Standby 低功耗模式提供无缝接入点。 | `[已确认约束]` |
 
@@ -341,7 +342,7 @@ stateDiagram-v2
 | `0x0103` | 自动启动温度阈值 `T_start` | `int16_t` | `0.1 ℃`，默认 `300`（`30.0 ℃`），须满足 `T_start - T_stop ≥ 10`（`1.0 ℃`） |
 | `0x0104` | 自动停止温度阈值 `T_stop` | `int16_t` | `0.1 ℃`，默认 `270`（`27.0 ℃`），须满足 `T_start - T_stop ≥ 10`（`1.0 ℃`） |
 | `0x0105` | 屏幕背光亮度（可选） | `uint16_t` | `10–100`（% 占空比） |
-| `0x01F0` | OTA 升级预留控制字 | `uint16_t` | 预留扩展；单工程阶段写入魔数 `0xA55A` 记录验证日志并返回异常码 `0x04`（非魔数返回 `0x03`） |
+| `0x01F0` | OTA 状态与切入控制字 | `uint16_t` | **读（`0x03`）**：`0`=单工程直烧、`1`=OTA 试运行待确认、`2`=OTA 已确认稳定、`3`=OTA 正在下载 Slot B、`4`=正在安全停机重启。<br>**写（`0x06`/`0x10`）**：非 `0xA55A` 返回异常码 `0x03`；写入魔数 `0xA55A` 时，单工程直烧模式记录日志并返回 `0x04`，双槽 OTA 模式回复正常 ACK 后在 `200 ms` 延迟后执行安全停机并写 `RTC_BKP_DR2` 重启进入 Bootloader YMODEM 菜单（若下载会话占用中则返回 `0x04`） |
 
 ### 4.5 调试串口 CLI 命令接口基线（`IR-COMM-004`）
 
@@ -358,11 +359,13 @@ stateDiagram-v2
 | `fault clear` | 一键清除全部已注入的模拟故障 | `FR-DIAG-001` |
 | `wdt hang <task>` | 模拟指定关键任务卡死，用于验证约 4 s 看门狗自动复位 | `FR-DIAG-002` |
 | `sntp sync` | 手动立即触发一次 SNTP 网络校时 | `FR-TIME-001` |
-| `ota enter` | 预留升级入口测试命令（记录标志并校验安全停机流程） | `EXT-OTA-002` |
+| `ota [status\|confirm\|sd [force]\|enter]` | 查看运行模式/Slot/元数据/CRC 状态、手工提前确认试运行版本、手动扫描并刷入 TF 卡 `0:/ota/app.bin`（`force` 跳过同 SHA-256 去重）、或安全停机切入 Bootloader 串口救砖菜单 | `EXT-OTA-001`, `EXT-OTA-002` |
 
-### 4.6 TF 卡 CSV 日志文件接口（`IR-FILE-001`）
+### 4.6 TF 卡日志与离线升级文件接口（`IR-FILE-001`）
 
-- **目录与命名（`[基线建议]`）**：`/logs/YYYYMMDD.csv`（采用 RTC 当前本地日期；未校时状态下以默认日期写入）。
+- **目录与命名（`[基线建议]`，受 FatFs `_USE_LFN == 0` 8.3 短文件名约束）**：
+  - **运行日志**：`0:/logs/YYYYMMDD.csv`（采用 RTC 当前本地日期；未校时状态下以默认日期写入）。
+  - **离线 OTA 固件包**：`0:/ota/app.bin`（带 512 B 镜像头的 `.ota` 包，改名放入 TF 卡后由 `LogTask` 在插卡挂载或 CLI `ota sd` 时执行两遍校验、写入 Slot B、归档重命名为 `0:/ota/app.bak` 并自动重启安装）。
 - **编码与分隔符**：UTF-8（无 BOM）或纯 ASCII，英文逗号 `,` 分隔，行尾 `\r\n`。
 - **表头与记录示例**：
 
@@ -408,7 +411,7 @@ timestamp,temp_c,humi_rh,sensor_valid,mode,fan_state,target_rpm,actual_rpm,fault
 
 | 需求编号 | 要求项 | 详细规格描述 | 约束分类 |
 | --- | --- | --- | :---: |
-| **`NFR-RES-001`** | 存储空间裕量 | 后续切入 OTA 架构时 App 镜像体积须控制在 `384 KB` 运行槽内（当前通过独立维护的 `cmake/SmartEdge_F407_FLASH.ld` 将 `.ccmram` 标为 `NOLOAD`，Release 实际 Flash 加载体积为 `335.4 KiB`，在 `384 KiB` 运行槽内留有 `~48.6 KiB` 裕量；单工程直烧 `0x0800_0000` 可用 `896 KiB`）；FreeRTOS 开启栈溢出钩子（`configCHECK_FOR_STACK_OVERFLOW = 2`）且最低剩余栈水位 `≥ 20%`。 | `[基线建议]` |
+| **`NFR-RES-001`** | 存储空间裕量 | 双槽 OTA 架构下独立裸机 Bootloader 须控制在 `48 KB` 内（实测 Release `-Os` 仅 **`19.6 KiB` / `20,036 B`**），App 镜像须控制在 `384 KB` Slot A 内（剔除 512 B 镜像头后可用 `392,704 B`；通过 `.ccmram (NOLOAD)` 链接脚本 `cmake/SmartEdge_F407_OTA_APP.ld`，实测 `OTA-Release` 占用 **`357,552 B`（`91.05%`，余量 `34.3 KiB`）**、`OTA-Debug` 占用 **`377,872 B`（`96.22%`，余量 `14.5 KiB`）**）；主 RAM 占用 **`119,888 B / 128 KiB`（`91.47%`）**；FreeRTOS 开启栈溢出钩子（`configCHECK_FOR_STACK_OVERFLOW = 2`）且最低剩余栈水位 `≥ 20%`。 | `[已确认约束]` |
 | **`NFR-RES-002`** | DMA 内存区合规 | 所有 SPI2、USART1/2、SDIO、ETH 的 DMA 缓冲区与描述符必须位于主 SRAM1/SRAM2，严禁误置于 CCMRAM。 | `[已确认约束]` |
 
 ### 5.5 可维护性与可扩展性（`NFR-MNT`）
@@ -435,7 +438,13 @@ timestamp,temp_c,humi_rh,sensor_valid,mode,fan_state,target_rpm,actual_rpm,fault
 | **`AT-07`** | SNTP 校时与 RTC 断电走时 | 1. 接入局域网完成 SNTP 自动校时，核对 RTC 时间；<br>2. 断开主供电电源静置 `≥ 2 分钟` 后重新上电。 | 1. 联网后 RTC 自动更新为准确当前时间；<br>2. 断电重启后（在未连网前提下）RTC 时间连续走时无回退归零。 | `FR-TIME-001`, `FR-TIME-002` |
 | **`AT-08`** | TF 卡 CSV 日志与拔卡容错 | 1. 正常运行并触发若干状态切换与故障事件后，取出 TF 卡在 PC 读取 CSV 文件；<br>2. 拔卡状态下继续运行系统。 | 1. 存在按日期命名的 CSV 文件，包含完整时间戳、温湿度、风扇状态、故障事件与复位原因；<br>2. 拔卡不导致死机，采集、控制、触屏和网口仍正常工作。 | `FR-LOG-001`~`003`, `NFR-REL-002` |
 | **`AT-09`** | 看门狗复位与原因追溯 | 通过调试串口 CLI 注入关键任务卡死命令，计时观察设备行为，待重启后检查串口输出、诊断页、Modbus 寄存器与 TF 日志。 | 设备在约 **4 秒**后自动硬件复位重启并恢复正常业务；重启后四处通道均清晰报告 `IWDG` 复位原因。 | `FR-DIAG-002`~`004`, `NFR-REL-001` |
-| **`AT-10`** | 扩展预留审查（代码/架构评审） | 审查链接脚本、向量表偏移配置、OTA 升级入口及外设 `Suspend`/`Resume` 电源管理接口。 | Flash 分区与《硬件资源分配表》一致；升级入口与低功耗挂起/恢复/唤醒接口定义清晰、可编译。 | `EXT-OTA-001`, `EXT-OTA-002`, `EXT-LP-001`, `EXT-LP-002` |
+| **`AT-10`** | 扩展预留与低功耗接口审查 | 审查低功耗外设 `Suspend`/`Resume`/唤醒接口桩及双槽 OTA 分区与单工程兼容性。 | `App_PmSuspend/Resume/ConfigWakeup` 与四套 CMake 预设（`Debug`/`Release`/`OTA-Debug`/`OTA-Release`）均编译零警告，Sector 11 配置区不受 OTA 擦写影响。 | `EXT-OTA-001`, `EXT-LP-001`, `EXT-LP-002` |
+| **`AT-OTA-01`** | 工厂合并镜像冷启动 | 使用 `tools/ota_pack.py merge` 合并 Bootloader + v1.1.0 `.ota` 为 `factory.bin`，经 ST-Link 烧录至 `0x0800_0000` 并冷启动。 | Bootloader 校验 Slot A 头/CRC32/SHA-256 通过后跳入 `0x08020200`；App 正常点亮触屏、联网与采集，`ota status` 显示 `OTA-SLOT-A` 与 `CONFIRMED`，`Sector 11` 原有阈值/触摸校准不丢失。 | `EXT-OTA-001`, `EXT-OTA-002` |
+| **`AT-OTA-02`** | 以太网 TCP `:5020` 远程升级 | 通过 `tools/ota_push.py --host <ip> <ota>` 或 PC 上位机 Tab 5 向设备 `:5020` 推送新版 `.ota`（如 `v1.1.1`），开启自动重启与等待确认。 | 全量分片写入 Slot B 并经 SHA-256 核验提交 `PENDING_INSTALL`；设备安全停机后由 Bootloader 校验 Slot B 并单向搬运至 Slot A、以 `TRIAL_BOOT`（8 s IWDG 兜底）启动；稳定运行 `15 s` 后自动切换 `CONFIRMED`，上位机与 `ota status` 显示新版版本号且 `meta_seq` 递增。 | `EXT-OTA-002` |
+| **`AT-OTA-03`** | 试运行 3 次未确认防变砖拦截与救砖自愈 | 刷入在 `15 s` 内故意触发 `wdt hang control` 或断电重启的测试版，连续未自确认 `3` 次；随后经 USART1 YMODEM-1K 刷回正常版本。 | 第 3 次复位进入 Bootloader 时检出 `boot_attempts >= 3`，自动写入 `OTA_STATE_RECOVERY`（`OTA_BERR_TRIAL_EXCEEDED`）并停驻 USART1 YMODEM-1K 救砖菜单（绝不陷入无限重启循环）；随后经串口 YMODEM-1K 刷入正常固件后自动安装恢复运行。 | `EXT-OTA-002` |
+| **`AT-OTA-04`** | 恶意/损坏/单工程包拒收 | 分别向 `ota_pack.py`、上位机、`:5020` 及 TF 卡注入：篡改 1 字节的 `.ota`、单工程 `0x0800_0000` 编译的 `.bin`、超 384 KB 文件。 | PC 端打包器/上位机通过 15 项核心向量表 / CRC32 / SHA-256 拦截，下位机通过 512 B 镜像头、MSP/`Reset_Handler` 向量表与全量 CRC32/SHA-256 拦截并拒绝提交，现有 Slot A 固件与元数据完好无损。 | `EXT-OTA-002`, `NFR-SEC-001` |
+| **`AT-OTA-05`** | Modbus `0x01F0` 与串口 YMODEM 救砖 | 通过 PC 上位机 Tab 5 写 Modbus `0x01F0 = 0xA55A`（或上电按住 `PA0` / CLI `ota enter`）进入 Bootloader 菜单，再执行串口 YMODEM-1K 刷机。 | 设备先回 Modbus ACK 后 200 ms 安全停机进入 Bootloader 菜单；上位机自动暂停 Tab 4 串口独占 COM 口完成 YMODEM-1K 刷写 Slot B 并自动安装启动，结束后自动恢复串口监视；且 Tab 3 10 项自动化自检全程不误触发重启。 | `EXT-OTA-002`, `IR-COMM-003` |
+| **`AT-OTA-06`** | TF 卡 `0:/ota/app.bin` 离线升级 | 将新版 `.ota` 重命名为 `app.bin` 放入 TF 卡 `/ota/` 目录后插入设备（或执行 CLI `ota sd`）。 | `LogTask` 在不阻塞控制与看门狗的前提下完成两遍校验与 Slot B 写入，校验通过后自动重命名为 `0:/ota/app.bak`（防死循环）并排期安全重启安装，重启后升级为新版且重复插卡不二次刷写。 | `EXT-OTA-002`, `IR-FILE-001` |
 
 ### 6.2 原始需求覆盖核对矩阵
 
@@ -445,7 +454,7 @@ timestamp,temp_c,humi_rh,sensor_valid,mode,fan_state,target_rpm,actual_rpm,fault
 | 自动与手动通风 | `FR-CTRL-001` ~ `FR-CTRL-005` | `AT-01`, `AT-02`, `AT-03` | 完全覆盖 |
 | CAN 风扇控制与反馈 | `FR-CAN-001` ~ `FR-CAN-005`、`IR-COMM-002` | `AT-01`, `AT-02`, `AT-04` | 完全覆盖 |
 | 本地触控操作 | `FR-HMI-001` ~ `FR-HMI-006` | `AT-01`, `AT-02`, `AT-04`, `AT-05` | 完全覆盖 |
-| 上位机接入 | `FR-NET-001` ~ `FR-NET-004`、`IR-COMM-003` | `AT-06` | 完全覆盖 |
-| 校时与日志存储 | `FR-TIME-001` ~ `002`、`FR-LOG-001` ~ `003`、`IR-FILE-001` | `AT-07`, `AT-08` | 完全覆盖 |
+| 上位机接入 | `FR-NET-001` ~ `FR-NET-004`、`IR-COMM-003` | `AT-06`, `AT-OTA-05` | 完全覆盖 |
+| 校时与日志存储 | `FR-TIME-001` ~ `002`、`FR-LOG-001` ~ `003`、`IR-FILE-001` | `AT-07`, `AT-08`, `AT-OTA-06` | 完全覆盖 |
 | 故障演示与自动恢复 | `FR-DIAG-001` ~ `FR-DIAG-004`、`IR-COMM-004`、`NFR-REL-001` | `AT-04`, `AT-09` | 完全覆盖 |
-| 扩展预留（IAP/OTA、低功耗） | `EXT-OTA-001` ~ `002`、`EXT-LP-001` ~ `002` | `AT-10` | 完全覆盖 |
+| 双槽 IAP/OTA 升级与低功耗预留 | `EXT-OTA-001` ~ `002`、`EXT-LP-001` ~ `002` | `AT-10`, `AT-OTA-01` ~ `AT-OTA-06` | 完全覆盖 |

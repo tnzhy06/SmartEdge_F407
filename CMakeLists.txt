@@ -98,6 +98,7 @@ set(USER_SOURCES
     App/Src/app_logger.c
     App/Src/app_ota.c
     App/Src/app_ota_net.c
+    App/Src/app_ota_sd.c
     App/Src/app_pm.c
     App/Src/ui_main.c
     App/Src/ui_page_overview.c

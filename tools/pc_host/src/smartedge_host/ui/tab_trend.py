@@ -115,13 +115,13 @@ class TrendTab(QWidget):
 
         # ==================== 上图：温湿度与阈值线 ====================
         self._env_plot = pg.PlotWidget(title="环境温度 (°C) 与相对湿度 (%RH)")
-        self._env_plot.showGrid(x=True, y=True, alpha=0.25)
+        self._env_plot.showGrid(x=True, y=True, alpha=0.18)
         self._env_plot.setLabel("left", "温度 °C / 湿度 %RH")
         self._env_plot.setLabel("bottom", "相对时间", units="s")
-        self._env_plot.addLegend(offset=(10, 10))
+        self._env_plot.addLegend(offset=(10, 10), brush=pg.mkBrush(255, 255, 255, 230), pen=pg.mkPen(BORDER_SUBTLE))
 
         self._temp_curve = self._env_plot.plot(
-            pen=pg.mkPen(COLOR_CYAN, width=2.2), name="温度 (°C)"
+            pen=pg.mkPen(COLOR_CYAN, width=2.0), name="温度 (°C)"
         )
         self._humi_curve = self._env_plot.plot(
             pen=pg.mkPen(COLOR_PURPLE, width=1.8), name="湿度 (%RH)"
@@ -145,11 +145,11 @@ class TrendTab(QWidget):
 
         # ==================== 下图：风扇目标与反馈转速 ====================
         self._rpm_plot = pg.PlotWidget(title="风扇目标转速 vs CAN2 反馈转速 (RPM)")
-        self._rpm_plot.showGrid(x=True, y=True, alpha=0.25)
+        self._rpm_plot.showGrid(x=True, y=True, alpha=0.18)
         self._rpm_plot.setLabel("left", "转速", units="RPM")
         self._rpm_plot.setLabel("bottom", "相对时间", units="s")
         self._rpm_plot.setYRange(-100, 3200, padding=0)
-        self._rpm_plot.addLegend(offset=(10, 10))
+        self._rpm_plot.addLegend(offset=(10, 10), brush=pg.mkBrush(255, 255, 255, 230), pen=pg.mkPen(BORDER_SUBTLE))
         self._rpm_plot.setXLink(self._env_plot)
 
         self._tgt_curve = self._rpm_plot.plot(
@@ -157,13 +157,13 @@ class TrendTab(QWidget):
             name="目标转速 (RPM)",
         )
         self._act_curve = self._rpm_plot.plot(
-            pen=pg.mkPen(COLOR_GREEN, width=2.2),
+            pen=pg.mkPen(COLOR_GREEN, width=2.0),
             name="反馈转速 (RPM)",
         )
 
-        # 边框样式
+        # 极简直角 1px 细边框
         for p in (self._env_plot, self._rpm_plot):
-            p.setStyleSheet(f"border: 1px solid {BORDER_SUBTLE}; border-radius: 6px;")
+            p.setStyleSheet(f"border: 1px solid {BORDER_SUBTLE}; border-radius: 0px;")
 
         root.addWidget(self._env_plot, 1)
         root.addWidget(self._rpm_plot, 1)
