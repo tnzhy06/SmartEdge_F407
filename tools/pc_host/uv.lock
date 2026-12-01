@@ -427,7 +427,7 @@ wheels = [
 
 [[package]]
 name = "smartedge-host"
-version = "0.4.0"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "pyqtgraph" },

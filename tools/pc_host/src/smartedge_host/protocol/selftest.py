@@ -19,8 +19,8 @@ from .models import (
     EXC_ILLEGAL_FUNC,
     EXC_ILLEGAL_VAL,
     EXC_SLAVE_FAIL,
+    OTA_MODBUS_STATUS_LABELS,
     REG_OTA_CTRL,
-    REG_OTA_MAGIC,
     REG_RO_COUNT,
     REG_RO_START,
     REG_RW_COUNT,
@@ -99,14 +99,16 @@ def run_modbus_selftest(transport: ModbusTransport) -> list[SelfTestItem]:
             f"RTT={rtt:.1f} ms",
         )
 
-        # 3. FC 0x03 读读写控制区 0x0100..0x0105 及 0x01F0 预留字（并备份）
+        # 3. FC 0x03 读读写控制区 0x0100..0x0105 及 0x01F0 OTA 状态字（并备份）
         backup_rw, _ = transport.read_holding_registers(REG_RW_START, REG_RW_COUNT)
         ota_reg, _ = transport.read_holding_registers(REG_OTA_CTRL, 1)
+        ota_word = ota_reg[0]
+        ota_valid = ota_word in OTA_MODBUS_STATUS_LABELS
         add(
             "FC 0x03 读取控制区 (0x0100..0x0105) 与 0x01F0",
-            "返回 6 个控制寄存器且 0x01F0 == 0x0000",
-            f"Mode={backup_rw[0]}, RPM={backup_rw[2]}, 0x01F0=0x{ota_reg[0]:04X}",
-            len(backup_rw) == REG_RW_COUNT and ota_reg[0] == 0,
+            "返回 6 个控制寄存器且 0x01F0 属于 0..4 合法状态字",
+            f"Mode={backup_rw[0]}, RPM={backup_rw[2]}, 0x01F0={OTA_MODBUS_STATUS_LABELS.get(ota_word, ota_word)}",
+            len(backup_rw) == REG_RW_COUNT and ota_valid,
             f"已备份原配置: {backup_rw}",
         )
 
@@ -190,20 +192,23 @@ def run_modbus_selftest(transport: ModbusTransport) -> list[SelfTestItem]:
             rb_ctrl == [1, 1, 1600],
         )
 
-        # 10. 0x01F0 OTA 预留控制字测试
-        ok_ota_bad, msg_ota_bad = _expect_exception(
+        # 10. 0x01F0 OTA 控制字非破坏性校验（避免自动化自检写入 0xA55A 触发 OTA 真机重启）
+        ota_now, _ = transport.read_holding_registers(REG_OTA_CTRL, 1)
+        ok_ota_st = ota_now[0] in OTA_MODBUS_STATUS_LABELS
+        ok_ota_06, msg_ota_06 = _expect_exception(
             lambda: transport.write_single_register(REG_OTA_CTRL, 0x1234),
             EXC_ILLEGAL_VAL,
         )
-        ok_ota_magic, msg_ota_magic = _expect_exception(
-            lambda: transport.write_single_register(REG_OTA_CTRL, REG_OTA_MAGIC),
-            EXC_SLAVE_FAIL,
+        ok_ota_10, msg_ota_10 = _expect_exception(
+            lambda: transport.write_multiple_registers(REG_OTA_CTRL, [0x5678]),
+            EXC_ILLEGAL_VAL,
         )
         add(
-            "0x01F0 OTA 预留控制字校验",
-            "0x1234 -> 0x03; 0xA55A -> 0x04",
-            f"0x1234: {msg_ota_bad}; 0xA55A: {msg_ota_magic}",
-            ok_ota_bad and ok_ota_magic,
+            "0x01F0 OTA 状态字与非法魔数拦截（非破坏性）",
+            "状态字在 0..4；0x06(0x1234) 与 0x10(0x5678) 均返回 0x03",
+            f"状态={ota_now[0]}; 0x06: {msg_ota_06}; 0x10: {msg_ota_10}",
+            ok_ota_st and ok_ota_06 and ok_ota_10,
+            "保留 0xA55A 由 Tab 5 人工显式触发进入 Bootloader",
         )
 
     except Exception as exc:

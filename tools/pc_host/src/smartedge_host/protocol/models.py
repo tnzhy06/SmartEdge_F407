@@ -52,6 +52,14 @@ REG_RW_END = 0x0105
 REG_OTA_CTRL = 0x01F0
 REG_OTA_MAGIC = 0xA55A
 
+OTA_MODBUS_STATUS_LABELS: dict[int, str] = {
+    0: "单工程直烧 (0)",
+    1: "OTA 试运行待确认 (1)",
+    2: "OTA 已确认稳定 (2)",
+    3: "OTA 正在下载 Slot B (3)",
+    4: "OTA 正在安全停机重启 (4)",
+}
+
 FAN_RPM_MIN = 800
 FAN_RPM_MAX = 3000
 FAN_FAILSAFE_RPM = 1500
@@ -63,6 +71,7 @@ BACKLIGHT_MAX_PCT = 100
 
 DEFAULT_IP = "192.168.31.100"
 DEFAULT_PORT = 502
+DEFAULT_OTA_PORT = 5020
 DEFAULT_UNIT_ID = 1
 
 

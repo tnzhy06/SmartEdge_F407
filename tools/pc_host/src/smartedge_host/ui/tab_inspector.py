@@ -43,7 +43,7 @@ _REG_ROWS: list[tuple[int, str]] = [
     (0x0103, "启动温度阈值 T_start (0.1 °C)"),
     (0x0104, "停止温度阈值 T_stop (0.1 °C)"),
     (0x0105, "屏幕背光亮度 (10..100%)"),
-    (0x01F0, "OTA 升级预留控制字"),
+    (0x01F0, "OTA 状态/控制字 (读 0..4 / 写 0xA55A)"),
 ]
 
 
@@ -73,6 +73,7 @@ class InspectorTab(QWidget):
         reg_lay = QVBoxLayout(reg_grp)
         self._reg_table = QTableWidget(len(_REG_ROWS), 5)
         self._reg_table.setHorizontalHeaderLabels(["地址", "名称", "十进制", "十六进制", "解码值"])
+        self._reg_table.setAlternatingRowColors(True)
         self._reg_table.verticalHeader().setVisible(False)
         self._reg_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._reg_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -129,7 +130,7 @@ class InspectorTab(QWidget):
         right_lay.addWidget(man_grp)
 
         # 10 项自动化协议自检
-        st_grp = QGroupBox("M4 Modbus TCP 10 项一键自动化验收（自动恢复原参数）")
+        st_grp = QGroupBox("Modbus TCP 10 项一键自动化验收（自动恢复原参数）")
         st_lay = QVBoxLayout(st_grp)
         st_bar = QHBoxLayout()
         self._btn_selftest = QPushButton("运行 10 项协议自检")
@@ -143,6 +144,7 @@ class InspectorTab(QWidget):
 
         self._st_table = QTableWidget(0, 4)
         self._st_table.setHorizontalHeaderLabels(["#", "验收项", "结果", "实际反馈"])
+        self._st_table.setAlternatingRowColors(True)
         self._st_table.verticalHeader().setVisible(False)
         self._st_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         st_hdr = self._st_table.horizontalHeader()
@@ -178,6 +180,7 @@ class InspectorTab(QWidget):
         self._trace_table.setHorizontalHeaderLabels(
             ["时间", "TxID", "FC", "状态 / RTT", "摘要", "TX Hex", "RX Hex"]
         )
+        self._trace_table.setAlternatingRowColors(True)
         self._trace_table.verticalHeader().setVisible(False)
         self._trace_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         tr_hdr = self._trace_table.horizontalHeader()
@@ -268,13 +271,16 @@ class InspectorTab(QWidget):
             0x0103: f"{snap.temp_start_c:.1f} °C",
             0x0104: f"{snap.temp_stop_c:.1f} °C",
             0x0105: f"{snap.backlight_pct} %",
-            0x01F0: "预留 (0xA55A 校验)",
+            0x01F0: "手动读 0..4 / Tab 5 切 Bootloader",
         }
 
-        raw_values: list[int | None] = list(snap.raw_ro) + list(snap.raw_rw) + [0]
+        raw_values: list[int | None] = list(snap.raw_ro) + list(snap.raw_rw) + [None]
         for row, (addr, _name) in enumerate(_REG_ROWS):
             raw = raw_values[row]
             if raw is None:
+                self._reg_table.item(row, 2).setText("--")
+                self._reg_table.item(row, 3).setText("--")
+                self._reg_table.item(row, 4).setText(decoded_map.get(addr, "--"))
                 continue
             self._reg_table.item(row, 2).setText(str(raw))
             self._reg_table.item(row, 3).setText(f"0x{raw:04X}")

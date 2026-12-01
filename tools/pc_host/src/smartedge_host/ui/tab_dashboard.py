@@ -188,7 +188,7 @@ class DashboardTab(QWidget):
         self._btn_man_start = QPushButton("启动风扇 (0x0101=1)")
         self._btn_man_start.setObjectName("SuccessBtn")
         self._btn_man_stop = QPushButton("停止风扇 (0x0101=0)")
-        self._btn_man_stop.setObjectName("DangerBtn")
+        self._btn_man_stop.setObjectName("OutlineDangerBtn")
         self._btn_atomic_start = QPushButton("一键切手动并启动 (0x10)")
         self._btn_atomic_start.setObjectName("PrimaryBtn")
         self._btn_man_start.clicked.connect(lambda: self.set_manual_run_requested.emit(1))
@@ -216,6 +216,7 @@ class DashboardTab(QWidget):
         self._rpm_spin.setRange(FAN_RPM_MIN, FAN_RPM_MAX)
         self._rpm_spin.setSingleStep(50)
         self._rpm_spin.setSuffix(" RPM")
+        self._rpm_spin.setMinimumWidth(112)
         self._rpm_spin.setValue(1800)
         self._btn_apply_rpm = QPushButton("下发转速")
         self._btn_apply_rpm.setObjectName("PrimaryBtn")
@@ -422,7 +423,7 @@ class DashboardTab(QWidget):
         is_fs = snap.fan_state == FanState.FAILSAFE
         self._failsafe_badge.set_level("warn" if is_fs else "muted", f"降级: {'触发' if is_fs else '未触发'}")
         self._sntp_badge.set_level("ok" if snap.sntp_synced else "warn", f"SNTP: {'已校时' if snap.sntp_synced else '未校时'}")
-        self._tf_badge.set_level("ok" if snap.tf_ready else "muted", f"TF 卡: {'已挂载' if snap.tf_ready else '未挂载(M5)'}")
+        self._tf_badge.set_level("ok" if snap.tf_ready else "muted", f"TF 卡: {'已挂载' if snap.tf_ready else '未挂载'}")
 
         # 3. 5 项细分故障指示
         fault_names = {

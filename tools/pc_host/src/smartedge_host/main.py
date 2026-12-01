@@ -7,7 +7,7 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from smartedge_host.ui.main_window import MainWindow
-from smartedge_host.ui.theme import DARK_INDUSTRIAL_QSS, configure_pyqtgraph_theme
+from smartedge_host.ui.theme import LIGHT_MINIMAL_QSS, configure_pyqtgraph_theme
 
 
 def main() -> int:
@@ -15,7 +15,7 @@ def main() -> int:
     configure_pyqtgraph_theme()
     app = QApplication(sys.argv)
     app.setApplicationName("SmartEdge_F407_Host")
-    app.setStyleSheet(DARK_INDUSTRIAL_QSS)
+    app.setStyleSheet(LIGHT_MINIMAL_QSS)
 
     win = MainWindow()
     win.show()
